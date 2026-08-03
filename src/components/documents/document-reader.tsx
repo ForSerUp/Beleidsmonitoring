@@ -36,8 +36,20 @@ function formatBytes(bytes: number): string {
 }
 
 function isPdfContentTypeLocal(contentType: string | null): boolean {
-  if (!contentType) return true;
+  if (!contentType) return false;
   return isPdfContentType(contentType);
+}
+
+/** TK-bijlagen zonder MIME-hint: vaak Word (Kamerbrief e.d.), niet PDF. */
+function shouldTryDocxPreview(
+  contentType: string | null,
+  isTweedeKamer: boolean,
+  hasMetadataPdfUrl: boolean,
+): boolean {
+  if (isDocxContentType(contentType)) return true;
+  if (!isTweedeKamer || hasMetadataPdfUrl) return false;
+  if (contentType && isPdfContentType(contentType)) return false;
+  return !contentType;
 }
 
 function toEmbeddablePdfSrc(pdfUrl: string): string {
@@ -201,7 +213,8 @@ export function DocumentReader({
     Boolean(resourceUrl) &&
     (Boolean(metadataPdfUrl) || isPdfContentTypeLocal(contentType));
   const canPreviewDocx =
-    Boolean(resourceUrl) && isDocxContentType(contentType);
+    Boolean(resourceUrl) &&
+    shouldTryDocxPreview(contentType, isTweedeKamer, Boolean(metadataPdfUrl));
   const embedSrc =
     canEmbedPdf && resourceUrl ? toEmbeddableSrc(resourceUrl) : null;
   const docxPreviewSrc =

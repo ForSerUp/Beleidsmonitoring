@@ -55,13 +55,18 @@ function isMotie(document: Document): boolean {
   return typeof soort === "string" && soort.toLowerCase().includes("motie");
 }
 
+function needsFreshTweedeKamerResolve(document: Document): boolean {
+  if (document.source !== "tweede_kamer") return false;
+  const contentType = document.metadata.contentType;
+  return typeof contentType !== "string" || contentType.length === 0;
+}
+
 async function resolveDocument(id: string): Promise<Document | null> {
   const local = getDocument(id);
-  if (local) return local;
-
   const uuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     id,
   );
+
   if (uuidLike) {
     try {
       const response = await fetch(
@@ -71,18 +76,16 @@ async function resolveDocument(id: string): Promise<Document | null> {
         ok: boolean;
         document?: Document | null;
       };
-      return data.ok ? (data.document ?? null) : null;
+      return data.ok ? (data.document ?? null) : local ?? null;
     } catch {
-      return null;
+      return local ?? null;
     }
   }
 
   if (id.startsWith("tk-")) {
     const externalId = id.slice("tk-".length);
     try {
-      // Fetched server-side (not via a direct adapter import) because the
-      // adapter enriches documents with PDF text via `pdf-parse`, a
-      // Node-only package that can't be bundled into this client component.
+      // Server-side resolve levert actuele ContentType + tekstextractie op.
       const response = await fetch(
         `/api/documents/resolve?externalId=${encodeURIComponent(externalId)}`,
       );
@@ -90,12 +93,15 @@ async function resolveDocument(id: string): Promise<Document | null> {
         ok: boolean;
         document?: Document | null;
       };
-      return data.ok ? (data.document ?? null) : null;
+      if (data.ok && data.document) return data.document;
     } catch {
-      return null;
+      /* fall through */
     }
+    return local ?? null;
   }
-  return null;
+
+  if (local && !needsFreshTweedeKamerResolve(local)) return local;
+  return local ?? null;
 }
 
 function DetailSkeleton() {

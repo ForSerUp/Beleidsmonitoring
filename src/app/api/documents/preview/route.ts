@@ -3,7 +3,7 @@ import {
   ATTACHMENT_FETCH_TIMEOUT_MS,
   attachmentErrorPage,
   fetchAllowedAttachment,
-  isDocxContentType,
+  isDocxResponse,
   isPdfResponse,
   normalizeContentType,
   parseAllowedAttachmentUrl,
@@ -99,7 +99,7 @@ export async function GET(request: Request) {
       );
     }
 
-    if (!isDocxContentType(upstreamType)) {
+    if (!isDocxResponse(upstreamType, parsedUrl.url.pathname)) {
       return attachmentErrorPage(
         `Preview niet ondersteund voor dit bestandstype (${upstreamType || "onbekend"}).`,
         parsedUrl.url.toString(),

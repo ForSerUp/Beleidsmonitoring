@@ -66,6 +66,18 @@ export function isDocxContentType(contentType: string | null): boolean {
   );
 }
 
+export function isDocxResponse(
+  contentType: string,
+  pathname: string,
+): boolean {
+  if (isDocxContentType(contentType)) return true;
+  const lower = pathname.toLowerCase();
+  return (
+    (!contentType || contentType.includes("octet-stream")) &&
+    (lower.endsWith(".docx") || lower.endsWith(".doc"))
+  );
+}
+
 export function isPdfResponse(
   contentType: string,
   pathname: string,
