@@ -145,16 +145,18 @@ export async function fetchHaveYourSayDocuments(options?: {
   since?: string;
   historical?: boolean;
 }): Promise<Document[]> {
-  const page = options?.page ?? 0;
+  // Adapter pages are 1-based; HYS API is 0-based.
+  const page = Math.max(0, (options?.page ?? 1) - 1);
   const dateFromMs = options?.since
     ? new Date(options.since).getTime()
     : options?.dateFrom
       ? new Date(options.dateFrom).getTime()
       : options?.historical
         ? new Date(resolveEuSyncDateFrom({ historical: true })).getTime()
-        : null;
+        : new Date(resolveEuSyncDateFrom()).getTime();
 
-  const statuses = options?.historical ? ["ACTIVE", "CLOSED"] : ["ACTIVE"];
+  // Always include CLOSED so a 2-year window matches NL-scale archive coverage.
+  const statuses = ["ACTIVE", "CLOSED"] as const;
   const documents: Document[] = [];
 
   for (const status of statuses) {
@@ -195,11 +197,13 @@ export async function fetchHaveYourSayDocuments(options?: {
 /** Targeted Have Your Say search for dossier enrichment (ACTIVE + CLOSED initiatives). */
 export async function searchHaveYourSayByText(
   text: string,
-  options?: { limit?: number },
+  options?: { limit?: number; timeoutMs?: number },
 ): Promise<Document[]> {
   const query = text.trim();
   if (!query) return [];
   const limit = options?.limit ?? 12;
+  // Enrichment must fail fast — HYS is often slow/unreachable from serverless.
+  const timeoutMs = options?.timeoutMs ?? 10_000;
   const documents: Document[] = [];
   const seen = new Set<string>();
 
@@ -212,10 +216,24 @@ export async function searchHaveYourSayByText(
       text: query,
     });
 
-    const response = await fetch(`${HYS_SEARCH_API}?${params.toString()}`, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(30_000),
-    });
+    let response: Response;
+    try {
+      response = await fetch(`${HYS_SEARCH_API}?${params.toString()}`, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      const aborted =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+      throw new Error(
+        aborted
+          ? `Have Your Say timeout (${Math.round(timeoutMs / 1000)}s)`
+          : error instanceof Error
+            ? error.message
+            : "Have Your Say mislukt",
+      );
+    }
 
     if (!response.ok) {
       throw new Error(`Have Your Say API HTTP ${response.status}`);
@@ -248,7 +266,7 @@ export const haveYourSayAdapter: DocumentSourceAdapter = {
   },
 
   async fetchDocumentById(externalId) {
-    const docs = await fetchHaveYourSayDocuments({ page: 0 });
+    const docs = await fetchHaveYourSayDocuments({ page: 1 });
     return docs.find((doc) => doc.externalId === externalId) ?? null;
   },
 

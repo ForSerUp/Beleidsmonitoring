@@ -363,7 +363,8 @@ export default function AdminSourcesPage() {
           ) : (
             <>
               Tien EU-bronnen zijn gekoppeld (EP Open Data, Cellar SPARQL, Have Your Say, enz.).
-              Standaard sync: laatste 90 dagen. Historische sync via knop hieronder of{" "}
+              Standaard sync: laatste ~2 jaar, tot 10 pagina&apos;s per bron (zelfde orde als NL).
+              Historische sync via knop hieronder of{" "}
               <code className="rounded bg-indigo-100 px-1">EU_HISTORY_YEARS</code> in .env.
               Resultaten op <strong>/monitoring/eu</strong>.
             </>
@@ -386,7 +387,7 @@ export default function AdminSourcesPage() {
             {getEuHistoryYears() > 0 ? ` (${getEuHistoryYears()} jr)` : ""}
           </Button>
           <p className="text-xs text-slate-500">
-            Max. 5 pagina&apos;s per bron · vereist titel/CELEX · stel{" "}
+            Max. 20 pagina&apos;s per bron · standaard 2 jaar terug · override met{" "}
             <code>EU_HISTORY_YEARS=5</code> of POST <code>since=YYYY-MM-DD</code>
           </p>
         </div>

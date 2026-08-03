@@ -26,6 +26,7 @@ import type {
 } from "@/lib/types";
 import { resolveTweedeKamerSourceUrl } from "@/lib/sources/tweede-kamer";
 import {
+  formatEpProcedureId,
   resolveEpPdfUrl,
   resolveEpSourceUrl,
 } from "@/lib/sources/eu/ep-open-data-client";
@@ -226,7 +227,9 @@ export function mapDocumentRow(
         : row.source_url;
 
   const metadata: Record<string, unknown> = { ...rawMetadata };
-  if (source === "ep_open_data" || source === "ep_legislative_observatory") {
+  const isEpSource =
+    source === "ep_open_data" || source === "ep_legislative_observatory";
+  if (isEpSource) {
     const remappedPdf = resolveEpPdfUrl(
       typeof metadata.pdfUrl === "string" ? metadata.pdfUrl : null,
     );
@@ -240,7 +243,28 @@ export function mapDocumentRow(
         delete metadata.contentType;
       }
     }
+    // Observatory rows store OEIL in htmlUrl — keep it in sync with remapped sourceUrl.
+    if (
+      source === "ep_legislative_observatory" &&
+      typeof metadata.htmlUrl === "string"
+    ) {
+      metadata.htmlUrl = sourceUrl;
+    }
+    if (typeof metadata.epProcedureId === "string") {
+      metadata.epProcedureId = formatEpProcedureId(
+        metadata.epProcedureId,
+        typeof metadata.processType === "string" ? metadata.processType : null,
+      );
+    }
   }
+
+  const procedureId =
+    isEpSource && row.procedure_id
+      ? formatEpProcedureId(
+          row.procedure_id,
+          typeof metadata.processType === "string" ? metadata.processType : null,
+        )
+      : (row.procedure_id ?? null);
 
   return {
     id: row.id,
@@ -268,7 +292,7 @@ export function mapDocumentRow(
     monitoringArea,
     titleNl: row.title_nl ?? null,
     titleEn: row.title_en ?? null,
-    procedureId: row.procedure_id ?? null,
+    procedureId,
     comNumber: row.com_number ?? null,
     celexNumber: row.celex_number ?? null,
     swdNumber: row.swd_number ?? null,

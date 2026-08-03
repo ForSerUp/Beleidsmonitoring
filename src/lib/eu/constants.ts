@@ -92,7 +92,7 @@ export const EU_SOURCE_CONNECTION_NOTES: Record<EuropeanSource, string | null> =
   have_your_say:
     "Live: Better Regulation Portal API. Standaard ACTIVE; historische sync voegt CLOSED toe.",
   eur_lex:
-    "Live: Cellar SPARQL — Commissievoorstellen (PROP/COM/SWD). Default 90 dagen; historisch via EU_HISTORY_YEARS.",
+    "Live: Cellar SPARQL — Commissievoorstellen (PROP/COM/SWD). Default ~2 jaar; historisch via EU_HISTORY_YEARS.",
   cellar:
     "Live: Cellar SPARQL — bredere set werktypen. Zelfde endpoint als EUR-Lex.",
   ep_legislative_observatory:
@@ -362,7 +362,7 @@ export const EU_NOTIFICATION_EVENT_LABELS: Record<EuNotificationEvent, string> =
 export const EU_DEFAULT_QUERY =
   'duurzaamheidsrapportage | "due diligence" | ketenverantwoordelijkheid | CSDDD | CSRD | ontbossing';
 
-/** Rolling last-12-months window (same pattern as NL defaults). */
+/** Rolling ~2-year window — matches EU sync lookback so the UI does not hide the corpus. */
 function euIsoDateDaysAgo(days: number): string {
   const d = new Date();
   d.setUTCDate(d.getUTCDate() - days);
@@ -373,7 +373,7 @@ function euIsoDateToday(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export const EU_DEFAULT_DATE_FROM = euIsoDateDaysAgo(365);
+export const EU_DEFAULT_DATE_FROM = euIsoDateDaysAgo(730);
 export const EU_DEFAULT_DATE_TO = euIsoDateToday();
 /** Aligned with NL: a single title/summary/body term match should pass. */
 export const EU_DEFAULT_CONTEXT_SCORE = 15;

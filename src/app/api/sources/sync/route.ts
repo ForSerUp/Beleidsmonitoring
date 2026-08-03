@@ -84,7 +84,7 @@ const syncSchema = z.object({
   dateFrom: z.string().optional(),
   since: z.string().optional(),
   historical: z.boolean().optional(),
-  maxPages: z.number().int().positive().max(5).optional(),
+  maxPages: z.number().int().positive().max(20).optional(),
   page: z.number().int().positive().optional(),
 });
 

@@ -24,7 +24,10 @@ import {
   LEGISLATIVE_STAGE_LABELS,
 } from "@/lib/eu/constants";
 import { isInternalSigTitle } from "@/lib/sources/eu/cellar-sparql";
-import { isEpReferenceTitle } from "@/lib/sources/eu/ep-open-data-client";
+import {
+  isEpReferenceTitle,
+  resolveEpSourceUrl,
+} from "@/lib/sources/eu/ep-open-data-client";
 import { markEuDocumentHidden, markEuDocumentRead } from "@/lib/eu/store";
 import type { EuDocumentType, EuropeanSource, SearchResult } from "@/lib/types";
 import { useEuDashboardStore } from "@/store/eu-dashboard-store";
@@ -78,6 +81,16 @@ export function EuResultCard({ result }: { result: SearchResult }) {
   const lists = useMemo(() => listLists(), [listOpen]);
 
   const isRead = document.isRead || readDocumentIds.includes(document.id);
+  const sourceUrl =
+    document.source === "ep_open_data" ||
+    document.source === "ep_legislative_observatory"
+      ? resolveEpSourceUrl({
+          sourceUrl: document.sourceUrl,
+          externalId: document.externalId,
+          procedureId: document.procedureId,
+          metadata: document.metadata,
+        })
+      : document.sourceUrl;
   const publishedLabel = format(parseISO(document.publishedAt), "d MMM yyyy", {
     locale: nl,
   });
@@ -256,7 +269,7 @@ export function EuResultCard({ result }: { result: SearchResult }) {
           </Button>
         )}
         <Button type="button" size="sm" variant="ghost" className="h-8" asChild>
-          <a href={document.sourceUrl} target="_blank" rel="noopener noreferrer">
+          <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
             <ExternalLink className="h-3.5 w-3.5" />
             Bron
           </a>
@@ -298,7 +311,7 @@ export function EuResultCard({ result }: { result: SearchResult }) {
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={async () => {
-                await navigator.clipboard.writeText(document.sourceUrl);
+                await navigator.clipboard.writeText(sourceUrl);
                 toast.success("Bron-URL gekopieerd");
               }}
             >
@@ -306,7 +319,7 @@ export function EuResultCard({ result }: { result: SearchResult }) {
               Delen
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <a href={document.sourceUrl} target="_blank" rel="noopener noreferrer">
+              <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="mr-2 h-4 w-4" />
                 Officiële bron openen
               </a>

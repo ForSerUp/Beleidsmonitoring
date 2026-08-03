@@ -3,7 +3,7 @@ import type { DocumentSourceAdapter } from "@/lib/sources/types";
 import { EU_SOURCE_LABELS } from "@/lib/eu/constants";
 import {
   resolveEuSyncDateFrom,
-  yearFromDateFrom,
+  yearsInEuSyncWindow,
 } from "@/lib/eu/history-config";
 import { getEuDocuments } from "@/lib/eu/store";
 import { toIsoDate } from "@/lib/sources/normalize";
@@ -33,6 +33,9 @@ const EP_DOC_ENDPOINTS = [
   "plenary-documents",
   "adopted-texts",
 ] as const;
+
+/** Per endpoint × year page size (raised toward NL-scale coverage). */
+const EP_DOC_PAGE_SIZE = 50;
 
 function normalizeEpDocument(
   row: EpOpenDataRow,
@@ -119,19 +122,26 @@ export async function fetchEpOpenDataDocuments(options?: {
   page?: number;
 }): Promise<Document[]> {
   const dateFrom = resolveEuSyncDateFrom(options);
-  const year = yearFromDateFrom(dateFrom);
+  // EP Open Data requires a year filter — walk every year in the sync window
+  // (previously only the dateFrom year was fetched, which hid ~1–2 years of docs).
+  const years = yearsInEuSyncWindow(dateFrom);
   const page = options?.page ?? 1;
-  const limit = 20;
+  const limit = EP_DOC_PAGE_SIZE;
   const offset = (page - 1) * limit;
 
   const listRows: Array<{ row: EpOpenDataRow; endpoint: (typeof EP_DOC_ENDPOINTS)[number] }> =
     [];
+  const seen = new Set<string>();
 
-  for (const endpoint of EP_DOC_ENDPOINTS) {
-    const rows = await fetchEpOpenData(endpoint, { year, limit, offset });
-    for (const row of rows) {
-      if (!row.identifier && !row.id) continue;
-      listRows.push({ row, endpoint });
+  for (const year of years) {
+    for (const endpoint of EP_DOC_ENDPOINTS) {
+      const rows = await fetchEpOpenData(endpoint, { year, limit, offset });
+      for (const row of rows) {
+        const key = row.identifier ?? row.id;
+        if (!key || seen.has(String(key))) continue;
+        seen.add(String(key));
+        listRows.push({ row, endpoint });
+      }
     }
   }
 

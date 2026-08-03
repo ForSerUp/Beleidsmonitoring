@@ -18,7 +18,7 @@ import { filterEuDocuments } from "@/lib/eu/ingestion";
 import { processEuSyncDocuments } from "@/lib/eu/dossier-service";
 import { recordEuSourceSyncStats } from "@/lib/eu/sync-stats";
 import {
-  resolveEuMaxPages,
+  resolveEuFetchPages,
   resolveEuSyncDateFrom,
   type EuSyncWindowOptions,
 } from "@/lib/eu/history-config";
@@ -133,17 +133,21 @@ async function fetchAdapterPages(
   adapter: DocumentSourceAdapter,
   options?: EuSyncWindowOptions,
 ): Promise<Document[]> {
-  const maxPages = options?.historical ? resolveEuMaxPages(options) : 1;
+  // Mirror NL interactive sync: multi-page by default; incremental `since` stays 1 page.
+  const maxPages = resolveEuFetchPages(options);
+  const dateFrom = resolveEuSyncDateFrom(options);
   const all: Document[] = [];
 
   for (let page = 1; page <= maxPages; page += 1) {
     const batch = await adapter.fetchDocuments({
       ...options,
       page,
-      dateFrom: resolveEuSyncDateFrom(options),
+      dateFrom,
     });
     all.push(...batch);
-    if (!options?.historical || batch.length === 0) break;
+    // Empty / short page is a weak end signal (same idea as NL batch < 100).
+    if (batch.length === 0) break;
+    if (batch.length < 15 && page < maxPages) break;
   }
 
   return all;

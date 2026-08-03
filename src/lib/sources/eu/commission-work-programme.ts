@@ -23,13 +23,14 @@ export async function fetchCommissionWorkProgrammeDocuments(options?: {
 }): Promise<Document[]> {
   const dateFrom = resolveEuSyncDateFrom(options);
   const page = options?.page ?? 1;
-  const offset = (page - 1) * 25;
+  const pageSize = 50;
+  const offset = (page - 1) * pageSize;
 
   const documents = await fetchCellarExtendedDocuments({
     source: "commission_work_programme",
     queryBuilder: buildCwpQuery,
     dateFrom,
-    limit: 25,
+    limit: pageSize,
     offset,
     documentTypeOverride: "cwp_initiative",
     organisation: "Europese Commissie",

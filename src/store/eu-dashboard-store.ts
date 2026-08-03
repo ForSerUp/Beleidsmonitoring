@@ -303,11 +303,12 @@ export const useEuDashboardStore = create<EuDashboardState>()(
     }),
     {
       name: "beleidsmonitor-eu-dashboard",
-      version: 2,
+      version: 3,
       migrate: (persisted, fromVersion) => {
         const state = (persisted ?? {}) as Record<string, unknown>;
         // Product default: dossiers as primary EU view.
         state.resultView = "dossiers";
+        // v3: widen default period to ~2 years (matches EU sync lookback).
         state.dateFrom = EU_DEFAULT_DATE_FROM;
         state.dateTo = EU_DEFAULT_DATE_TO;
         // v1 default (30) sat above a single title match, hiding most term hits.

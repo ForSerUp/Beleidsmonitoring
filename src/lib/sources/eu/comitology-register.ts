@@ -22,13 +22,14 @@ export async function fetchComitologyDocuments(options?: {
 }): Promise<Document[]> {
   const dateFrom = resolveEuSyncDateFrom(options);
   const page = options?.page ?? 1;
-  const offset = (page - 1) * 30;
+  const pageSize = 50;
+  const offset = (page - 1) * pageSize;
 
   const documents = await fetchCellarExtendedDocuments({
     source: "comitology_register",
     queryBuilder: buildComitologyQuery,
     dateFrom,
-    limit: 30,
+    limit: pageSize,
     offset,
     documentTypeOverride: "comitology_document" as EuDocumentType,
     organisation: "Europese Commissie",

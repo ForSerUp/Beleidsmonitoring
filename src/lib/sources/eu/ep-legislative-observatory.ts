@@ -3,13 +3,16 @@ import type { DocumentSourceAdapter } from "@/lib/sources/types";
 import { EU_SOURCE_LABELS } from "@/lib/eu/constants";
 import {
   resolveEuSyncDateFrom,
-  yearFromDateFrom,
+  yearsInEuSyncWindow,
 } from "@/lib/eu/history-config";
 import { getEuDocuments } from "@/lib/eu/store";
 import { toIsoDate } from "@/lib/sources/normalize";
 import {
   epProcedureUrl,
+  extractProcedureIdFromEpRow,
+  formatEpProcedureId,
   fetchEpOpenData,
+  mapEpProcessTypeToProcedureType,
   type EpOpenDataRow,
 } from "@/lib/sources/eu/ep-open-data-client";
 
@@ -19,20 +22,28 @@ const syncState = {
   lastError: null as string | null,
 };
 
-function procedureTypeCode(processType: string | undefined): string {
-  return processType?.split("/").pop()?.replace(/[()]/g, "") ?? "COD";
-}
+const EP_PROCEDURE_PAGE_SIZE = 50;
 
 function normalizeProcedure(row: EpOpenDataRow): Document {
-  const processId = row.process_id ?? row.identifier ?? row.id ?? "unknown";
-  const typeCode = procedureTypeCode(row.process_type);
-  const procedureId = `${processId}(${typeCode})`;
-  const titleEn = typeof row.label === "string" ? row.label : procedureId;
+  // Prefer API label (`2026/2080(DEC)`) / formatted process_id — never concatenate
+  // hyphenated process_id + type (`2026-2080(DEC)`), which 404s on OEIL.
+  const procedureId =
+    extractProcedureIdFromEpRow(row) ??
+    (row.process_id
+      ? formatEpProcedureId(row.process_id, row.process_type)
+      : null) ??
+    (typeof row.label === "string" ? row.label.trim() : "unknown");
+  const externalId = row.process_id ?? row.identifier ?? row.id ?? procedureId;
+  const titleEn =
+    typeof row.label === "string" && row.label.trim()
+      ? row.label.trim()
+      : procedureId;
   const publishedAt = toIsoDate(new Date().toISOString());
+  const oeilUrl = epProcedureUrl(procedureId, row.process_type);
 
   return {
-    id: `ep-obs-${processId.replace(/\//g, "-")}`,
-    externalId: processId,
+    id: `ep-obs-${String(externalId).replace(/\//g, "-")}`,
+    externalId: String(externalId),
     source: "ep_legislative_observatory",
     title: titleEn,
     titleEn,
@@ -44,7 +55,7 @@ function normalizeProcedure(row: EpOpenDataRow): Document {
     author: "EP Legislative Observatory",
     summary: `Procedure ${procedureId} — metadata via EP Open Data (procedure register).`,
     bodyText: [titleEn, row.process_type, row.id].filter(Boolean).join(". "),
-    sourceUrl: epProcedureUrl(procedureId),
+    sourceUrl: oeilUrl,
     topics: [],
     politicalParty: null,
     politician: null,
@@ -52,16 +63,17 @@ function normalizeProcedure(row: EpOpenDataRow): Document {
     metadata: {
       processType: row.process_type ?? null,
       epProcedureUri: row.id ?? null,
+      epProcedureId: procedureId,
       liveSource: true,
       accessMethod: "ep_open_data_procedures",
       metadataOnly: true,
-      htmlUrl: epProcedureUrl(procedureId),
+      htmlUrl: oeilUrl,
     },
     createdAt: publishedAt,
     monitoringArea: "EU",
     procedureId,
     legislativeStage: "european_parliament",
-    procedureType: "ordinary_legislative_procedure",
+    procedureType: mapEpProcessTypeToProcedureType(row.process_type, procedureId),
     accessStatus: "metadata_only",
     euStatus: "metadata_only",
   };
@@ -74,20 +86,28 @@ export async function fetchEpObservatoryDocuments(options?: {
   page?: number;
 }): Promise<Document[]> {
   const dateFrom = resolveEuSyncDateFrom(options);
-  const year = yearFromDateFrom(dateFrom);
+  const years = yearsInEuSyncWindow(dateFrom);
   const page = options?.page ?? 1;
-  const limit = 40;
+  const limit = EP_PROCEDURE_PAGE_SIZE;
   const offset = (page - 1) * limit;
 
-  const rows = await fetchEpOpenData("procedures", {
-    year,
-    limit,
-    offset,
-  });
+  const seen = new Set<string>();
+  const documents: Document[] = [];
 
-  const documents = rows
-    .filter((row) => row.process_id || row.label)
-    .map(normalizeProcedure);
+  for (const year of years) {
+    const rows = await fetchEpOpenData("procedures", {
+      year,
+      limit,
+      offset,
+    });
+    for (const row of rows) {
+      if (!row.process_id && !row.label) continue;
+      const key = String(row.process_id ?? row.identifier ?? row.id ?? row.label);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      documents.push(normalizeProcedure(row));
+    }
+  }
 
   syncState.lastSync = new Date().toISOString();
   syncState.lastCount = documents.length;

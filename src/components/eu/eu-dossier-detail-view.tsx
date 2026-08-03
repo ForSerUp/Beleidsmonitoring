@@ -68,14 +68,70 @@ import { euDocumentDisplayTitle } from "@/lib/eu/document-context";
 
 const ENRICH_PROGRESS_STEPS = [
   "Catalogus scannen…",
-  "Cellar / EUR-Lex…",
+  "Cellar / EUR-Lex + EP parallel…",
   "Have Your Say…",
-  "EP Open Data…",
+  "COM/CELEX nabewerking…",
   "Koppelen…",
 ] as const;
 
+const ENRICH_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12h
+const TIMELINE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
 function autoEnrichStorageKey(dossierId: string): string {
   return `eu-dossier-auto-enrich:${dossierId}`;
+}
+
+function enrichCacheKey(dossierId: string): string {
+  return `eu-dossier-enrich-cache:${dossierId}`;
+}
+
+function timelineCacheKey(dossierId: string, fingerprint: string): string {
+  return `eu-dossier-timeline-cache:${dossierId}:${fingerprint}`;
+}
+
+function docsFingerprint(docs: Array<{ id: string; publishedAt: string }>): string {
+  return docs
+    .map((d) => `${d.id}:${d.publishedAt.slice(0, 10)}`)
+    .sort()
+    .join("|");
+}
+
+interface CachedEnrichPayload {
+  at: number;
+  fingerprint: string;
+  attempts: EnrichAttempt[];
+  fetched: number;
+  linked: number;
+  sources: string[];
+}
+
+function enrichFingerprint(dossier: LegislativeDossier, seedIds: string[]): string {
+  return [
+    dossier.procedureId ?? "",
+    dossier.comNumber ?? "",
+    dossier.celexNumber ?? "",
+    seedIds.slice().sort().join(","),
+  ].join("|");
+}
+
+function readEnrichCache(dossierId: string): CachedEnrichPayload | null {
+  try {
+    const raw = sessionStorage.getItem(enrichCacheKey(dossierId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedEnrichPayload;
+    if (!parsed?.at || Date.now() - parsed.at > ENRICH_CACHE_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeEnrichCache(dossierId: string, payload: CachedEnrichPayload): void {
+  try {
+    sessionStorage.setItem(enrichCacheKey(dossierId), JSON.stringify(payload));
+  } catch {
+    // ignore quota / private mode
+  }
 }
 
 function MetaRow({
@@ -195,8 +251,41 @@ export function EuDossierDetailView({ id }: { id: string }) {
     setTimelineAiUsed(false);
   }, [ruleTimeline]);
 
+  // Restore last enrich attempt log without re-running the hunt.
+  useEffect(() => {
+    if (!dossier) return;
+    const cached = readEnrichCache(dossier.id);
+    if (cached?.attempts?.length) {
+      setEnrichAttempts(cached.attempts);
+      setEnrichTried(true);
+    }
+  }, [dossier?.id]);
+
   useEffect(() => {
     if (!dossier || linkedDocuments.length === 0) return;
+
+    const fingerprint = docsFingerprint(linkedDocuments);
+    try {
+      const cachedRaw = sessionStorage.getItem(timelineCacheKey(dossier.id, fingerprint));
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as {
+          at: number;
+          events: DossierTimelineEvent[];
+          aiUsed?: boolean;
+        };
+        if (
+          cached?.at &&
+          Date.now() - cached.at < TIMELINE_CACHE_TTL_MS &&
+          cached.events?.length
+        ) {
+          setTimelineEvents(cached.events);
+          setTimelineAiUsed(Boolean(cached.aiUsed));
+          return;
+        }
+      }
+    } catch {
+      // continue to live AI enrich
+    }
 
     let cancelled = false;
     void (async () => {
@@ -230,6 +319,18 @@ export function EuDossierDetailView({ id }: { id: string }) {
         if (!cancelled && data.ok && data.events && data.events.length > 0) {
           setTimelineEvents(data.events);
           setTimelineAiUsed(Boolean(data.aiUsed));
+          try {
+            sessionStorage.setItem(
+              timelineCacheKey(dossier.id, fingerprint),
+              JSON.stringify({
+                at: Date.now(),
+                events: data.events,
+                aiUsed: Boolean(data.aiUsed),
+              }),
+            );
+          } catch {
+            // ignore
+          }
         }
       } catch {
         // Rule-based timeline already shown
@@ -297,8 +398,26 @@ export function EuDossierDetailView({ id }: { id: string }) {
     !dossier?.celexNumber ||
     filledPhaseCount <= 1;
 
-  const handleEnrichDossier = useCallback(async (opts?: { silentEmpty?: boolean }) => {
+  const handleEnrichDossier = useCallback(async (opts?: { silentEmpty?: boolean; force?: boolean }) => {
     if (!dossier || enriching) return;
+
+    const seedEpIdentifiers = getDocumentsForDossier(dossier.id)
+      .filter((d) => d.source === "ep_open_data")
+      .flatMap((d) => [d.externalId, d.epDocumentNumber].filter(Boolean) as string[]);
+    const fingerprint = enrichFingerprint(dossier, seedEpIdentifiers);
+
+    if (!opts?.force) {
+      const cached = readEnrichCache(dossier.id);
+      if (cached && cached.fingerprint === fingerprint) {
+        setEnrichAttempts(cached.attempts);
+        setEnrichTried(true);
+        if (!opts?.silentEmpty) {
+          toast.message("Vorige bronnenzoektocht hergebruikt (cache). Klik opnieuw met vernieuwen indien nodig.");
+        }
+        return;
+      }
+    }
+
     setEnriching(true);
     setEnrichProgress(ENRICH_PROGRESS_STEPS[0]!);
     setEnrichTried(true);
@@ -307,7 +426,7 @@ export function EuDossierDetailView({ id }: { id: string }) {
     const progressTimer = window.setInterval(() => {
       stepIndex = Math.min(stepIndex + 1, ENRICH_PROGRESS_STEPS.length - 1);
       setEnrichProgress(ENRICH_PROGRESS_STEPS[stepIndex]!);
-    }, 2200);
+    }, 1800);
 
     try {
       const response = await fetch("/api/eu/dossier/enrich", {
@@ -321,9 +440,7 @@ export function EuDossierDetailView({ id }: { id: string }) {
           title: dossier.titleNl ?? dossier.title,
           titleEn: dossier.titleEn,
           committee: dossier.responsibleCommittee,
-          seedEpIdentifiers: getDocumentsForDossier(dossier.id)
-            .filter((d) => d.source === "ep_open_data")
-            .flatMap((d) => [d.externalId, d.epDocumentNumber].filter(Boolean) as string[]),
+          seedEpIdentifiers,
           existingDocuments: getEuDocuments(),
           existingDossiers: getEuDossiers(),
           persist: true,
@@ -352,6 +469,14 @@ export function EuDossierDetailView({ id }: { id: string }) {
         refreshEuDossiers();
       }
       setEnrichAttempts(data.attempts ?? null);
+      writeEnrichCache(dossier.id, {
+        at: Date.now(),
+        fingerprint,
+        attempts: data.attempts ?? [],
+        fetched: data.fetched ?? 0,
+        linked: data.linked ?? 0,
+        sources: data.sources ?? [],
+      });
       setRefreshKey((k) => k + 1);
       try {
         sessionStorage.setItem(autoEnrichStorageKey(dossier.id), "1");
@@ -377,6 +502,7 @@ export function EuDossierDetailView({ id }: { id: string }) {
   }, [dossier, enriching]);
 
   // Auto-run enrichment once for thin dossiers (empty phases / few docs).
+  // Skip when a fresh cache exists so reopen stays instant.
   useEffect(() => {
     if (!dossier || !isThinDossier || enriching || enrichTried) return;
     let alreadyTried = false;
@@ -384,6 +510,12 @@ export function EuDossierDetailView({ id }: { id: string }) {
       alreadyTried = sessionStorage.getItem(autoEnrichStorageKey(dossier.id)) === "1";
     } catch {
       alreadyTried = false;
+    }
+    const cached = readEnrichCache(dossier.id);
+    if (cached) {
+      setEnrichAttempts(cached.attempts);
+      setEnrichTried(true);
+      return;
     }
     if (alreadyTried) {
       setEnrichTried(true);
@@ -479,13 +611,15 @@ export function EuDossierDetailView({ id }: { id: string }) {
                   <p className="mt-0.5 text-xs text-amber-800/90">
                     {enriching
                       ? enrichProgress ?? "Officiële bronnen ophalen…"
-                      : "Haal Cellar, EUR-Lex, Have Your Say en EP-documenten op voor lege fasen. Alleen echte bronnen — geen verzonnen documenten."}
+                      : enrichTried
+                        ? "Vorige zoektocht staat hieronder. Opnieuw ophalen forceert een verse API-ronde (resultaten worden 12u gecached)."
+                        : "Haalt Cellar, EUR-Lex, Have Your Say en EP parallel op. Alleen echte bronnen — geen verzonnen documenten."}
                   </p>
                 </div>
                 <Button
                   size="sm"
                   className="shrink-0 bg-amber-700 hover:bg-amber-800"
-                  onClick={() => void handleEnrichDossier()}
+                  onClick={() => void handleEnrichDossier({ force: true })}
                   disabled={enriching}
                 >
                   {enriching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -541,7 +675,7 @@ export function EuDossierDetailView({ id }: { id: string }) {
                 size="sm"
                 variant={isThinDossier ? "outline" : "default"}
                 className={cn(!isThinDossier && "bg-indigo-600 hover:bg-indigo-700")}
-                onClick={() => void handleEnrichDossier()}
+                onClick={() => void handleEnrichDossier({ force: true })}
                 disabled={enriching}
               >
                 {enriching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -627,7 +761,7 @@ export function EuDossierDetailView({ id }: { id: string }) {
               {linkedDocuments.length === 0 ? (
                 <div className="space-y-2 text-sm text-slate-500">
                   <p>Nog geen documenten gekoppeld aan dit dossier.</p>
-                  <Button size="sm" variant="outline" onClick={() => void handleEnrichDossier()} disabled={enriching}>
+                  <Button size="sm" variant="outline" onClick={() => void handleEnrichDossier({ force: true })} disabled={enriching}>
                     {enriching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                     Bronnen ophalen via CELEX/COM/procedure
                   </Button>
@@ -644,6 +778,7 @@ export function EuDossierDetailView({ id }: { id: string }) {
                           {emptyPhaseMessage({
                             applicable: phase.applicable,
                             enrichTried,
+                            missingIdentifiers: !dossier.comNumber && !dossier.celexNumber,
                           })}
                         </p>
                       ) : (

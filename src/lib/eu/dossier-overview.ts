@@ -148,9 +148,14 @@ export function isPhaseApplicable(
 export function emptyPhaseMessage(options: {
   applicable: boolean;
   enrichTried: boolean;
+  /** True when enrich ran but no COM/CELEX was available to query Cellar. */
+  missingIdentifiers?: boolean;
 }): string {
   if (!options.applicable) {
     return "Niet van toepassing voor dit type procedure";
+  }
+  if (options.enrichTried && options.missingIdentifiers) {
+    return "Nog geen officiële bron gekoppeld — geen COM/CELEX bekend (mogelijk nog niet gepubliceerd)";
   }
   if (options.enrichTried) {
     return "Nog geen officiële bron gekoppeld — niets gevonden in de beschikbare API’s";

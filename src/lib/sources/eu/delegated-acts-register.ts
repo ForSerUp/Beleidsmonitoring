@@ -22,13 +22,14 @@ export async function fetchDelegatedActsDocuments(options?: {
 }): Promise<Document[]> {
   const dateFrom = resolveEuSyncDateFrom(options);
   const page = options?.page ?? 1;
-  const offset = (page - 1) * 30;
+  const pageSize = 50;
+  const offset = (page - 1) * pageSize;
 
   const documents = await fetchCellarExtendedDocuments({
     source: "delegated_acts_register",
     queryBuilder: buildDelegatedActsQuery,
     dateFrom,
-    limit: 30,
+    limit: pageSize,
     offset,
     documentTypeOverride: "delegated_act" as EuDocumentType,
     organisation: "Europese Commissie",

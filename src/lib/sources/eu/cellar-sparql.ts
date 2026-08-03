@@ -257,11 +257,17 @@ export function buildCellarPdfUrl(manifestation: string | null | undefined): str
   return `${base}/DOC_1?format=pdf`;
 }
 
-export async function executeCellarSparql(query: string): Promise<SparqlResponse> {
+const DEFAULT_CELLAR_TIMEOUT_MS = 45_000;
+
+export async function executeCellarSparql(
+  query: string,
+  options?: { timeoutMs?: number },
+): Promise<SparqlResponse> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_CELLAR_TIMEOUT_MS;
   const url = `${CELLAR_SPARQL_ENDPOINT}?query=${encodeURIComponent(query)}&format=application/json`;
   const response = await fetch(url, {
     headers: { Accept: "application/json" },
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     throw new Error(`Cellar SPARQL HTTP ${response.status}`);

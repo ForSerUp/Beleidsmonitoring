@@ -22,13 +22,14 @@ export async function fetchCouncilRegisterDocuments(options?: {
 }): Promise<Document[]> {
   const dateFrom = resolveEuSyncDateFrom(options);
   const page = options?.page ?? 1;
-  const offset = (page - 1) * 30;
+  const pageSize = 50;
+  const offset = (page - 1) * pageSize;
 
   const documents = await fetchCellarExtendedDocuments({
     source: "council_register",
     queryBuilder: buildCouncilNoteQuery,
     dateFrom,
-    limit: 30,
+    limit: pageSize,
     offset,
     documentTypeOverride: "council_document" as EuDocumentType,
     organisation: "Raad van de Europese Unie",

@@ -4,7 +4,7 @@ export const EP_OPEN_DATA_BASE = "https://data.europarl.europa.eu/api/v2";
 export const EP_OPEN_DATA_HOST = "https://data.europarl.europa.eu";
 
 /** Bump when EP Open Data normalization changes — clears stale browser cache. */
-export const EP_OPEN_DATA_ADAPTER_VERSION = 5;
+export const EP_OPEN_DATA_ADAPTER_VERSION = 6;
 
 export interface EpOpenDataRow {
   id?: string;
@@ -586,15 +586,24 @@ export function epDocumentUrl(identifier: string): string {
 }
 
 export function epProcedureUrl(label: string, processType?: string | null): string {
-  let ref = label.trim();
-  if (!ref.includes("(")) {
-    const code =
-      processType?.replace(/.*\//, "").replace(/[()]/g, "").toUpperCase() || "COD";
-    // EP procedures API uses hyphens in process_id (2025-2237); OEIL wants slashes.
-    const withSlash = ref.replace(/^(\d{4})-(\d+)/, "$1/$2");
-    ref = `${withSlash}(${code})`;
-  }
+  // EP Open Data process_id uses hyphens (`2026-2080`); OEIL requires slashes
+  // (`2026/2080(DEC)`). Always normalize — including when parentheses are already present.
+  const ref = formatEpProcedureId(label, processType);
   return `https://oeil.secure.europarl.europa.eu/oeil/en/procedure-file?reference=${encodeURIComponent(ref)}`;
+}
+
+/** True when an OEIL URL uses a hyphenated procedure reference (404s on OEIL). */
+export function isBrokenEpOeilHyphenUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (!/oeil(?:\.secure)?\.europarl\.europa\.eu$/i.test(parsed.hostname)) {
+      return false;
+    }
+    const ref = parsed.searchParams.get("reference");
+    return Boolean(ref && /^\d{4}-\d+/i.test(ref.trim()));
+  } catch {
+    return false;
+  }
 }
 
 /** Prefer OEIL when a procedure id is known; otherwise the Open Data document page. */
@@ -658,17 +667,23 @@ export function resolveEpSourceUrl(input: {
   metadata?: Record<string, unknown> | null;
 }): string {
   const metadata = input.metadata ?? {};
-  const procedureId =
+  const rawProcedureId =
     input.procedureId?.trim() ||
     (typeof metadata.epProcedureId === "string" ? metadata.epProcedureId.trim() : null) ||
     null;
+  const procedureId = rawProcedureId
+    ? formatEpProcedureId(
+        rawProcedureId,
+        typeof metadata.processType === "string" ? metadata.processType : null,
+      )
+    : null;
 
   if (isBrokenEpDistributionUrl(input.sourceUrl)) {
     const remapped = resolveEpDistributionUrl(input.sourceUrl);
     if (remapped) return remapped;
   }
 
-  if (isBrokenEpOeilPopupUrl(input.sourceUrl)) {
+  if (isBrokenEpOeilPopupUrl(input.sourceUrl) || isBrokenEpOeilHyphenUrl(input.sourceUrl)) {
     try {
       const ref = new URL(input.sourceUrl).searchParams.get("reference");
       if (ref) return epProcedureUrl(ref);
@@ -676,6 +691,30 @@ export function resolveEpSourceUrl(input: {
       /* fall through */
     }
     if (procedureId) return epProcedureUrl(procedureId);
+  }
+
+  // Prefer the document's procedure id when an OEIL link points at a different ref.
+  if (procedureId) {
+    try {
+      const parsed = new URL(input.sourceUrl);
+      if (
+        /oeil(?:\.secure)?\.europarl\.europa\.eu$/i.test(parsed.hostname) &&
+        (/procedure-file/i.test(parsed.pathname) || /ficheprocedure\.do$/i.test(parsed.pathname))
+      ) {
+        const ref = parsed.searchParams.get("reference");
+        if (ref) {
+          const normalizedRef = formatEpProcedureId(ref);
+          if (normalizedRef.toLowerCase() !== procedureId.toLowerCase()) {
+            return epProcedureUrl(procedureId);
+          }
+          if (ref !== normalizedRef) {
+            return epProcedureUrl(normalizedRef);
+          }
+        }
+      }
+    } catch {
+      /* fall through */
+    }
   }
 
   if (isBrokenEpDoceoUrl(input.sourceUrl)) {

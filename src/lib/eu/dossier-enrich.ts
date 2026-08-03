@@ -35,9 +35,13 @@ const ENRICH_CELEX_LIMIT = 5;
 const ENRICH_PROCEDURE_LIMIT = 25;
 const ENRICH_HYS_LIMIT = 12;
 const ENRICH_EP_LIMIT = 24;
-const ENRICH_TITLE_CELLAR_LIMIT = 15;
+const ENRICH_TITLE_CELLAR_LIMIT = 10;
 const TITLE_OVERLAP_THRESHOLD = 0.32;
 const EP_TITLE_MATCH_THRESHOLD = 0.45;
+/** Identifier lookups can wait longer; CONTAINS title scans must fail fast. */
+const CELLAR_ID_TIMEOUT_MS = 20_000;
+const CELLAR_TITLE_TIMEOUT_MS = 8_000;
+const HYS_ENRICH_TIMEOUT_MS = 10_000;
 
 const STOPWORDS = new Set([
   "de",
@@ -248,15 +252,18 @@ LIMIT ${ENRICH_PROCEDURE_LIMIT}`.trim();
 }
 
 function buildTitleLookupQuery(words: string[]): string {
-  const filters = words
-    .slice(0, 4)
+  // Prefer distinctive tokens; CONTAINS scans are expensive — keep FILTER tight.
+  const ranked = [...words].sort((a, b) => b.length - a.length).slice(0, 3);
+  const filters = ranked
     .map((w) => `CONTAINS(LCASE(STR(?titleEn)), "${w.replace(/"/g, "").toLowerCase()}")`)
     .join(" && ");
   return `
 PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>
 PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 SELECT ?work ?date ?titleEn ?titleNl ?celex ?rtype ?sameAs ?ojRef ?manifestation WHERE {
   ?work cdm:work_date_document ?date .
+  FILTER(?date >= "2020-01-01"^^xsd:date)
   ?exprEn cdm:expression_belongs_to_work ?work ;
           cdm:expression_title ?titleEn .
   FILTER(lang(?titleEn) = "en")
@@ -279,7 +286,9 @@ LIMIT ${ENRICH_TITLE_CELLAR_LIMIT}`.trim();
 }
 
 async function fetchByCelex(celex: string): Promise<Document[]> {
-  const response = await executeCellarSparql(buildCelexLookupQuery(celex));
+  const response = await executeCellarSparql(buildCelexLookupQuery(celex), {
+    timeoutMs: CELLAR_ID_TIMEOUT_MS,
+  });
   const rows = parseCellarSparqlRows(response);
   return rows
     .filter((row) => row.work)
@@ -287,7 +296,9 @@ async function fetchByCelex(celex: string): Promise<Document[]> {
 }
 
 async function fetchByProcedure(procedureId: string): Promise<Document[]> {
-  const response = await executeCellarSparql(buildProcedureLookupQuery(procedureId));
+  const response = await executeCellarSparql(buildProcedureLookupQuery(procedureId), {
+    timeoutMs: CELLAR_ID_TIMEOUT_MS,
+  });
   const rows = parseCellarSparqlRows(response);
   return rows
     .filter((row) => row.work)
@@ -296,7 +307,9 @@ async function fetchByProcedure(procedureId: string): Promise<Document[]> {
 
 async function fetchByTitleWords(words: string[]): Promise<Document[]> {
   if (words.length < 2) return [];
-  const response = await executeCellarSparql(buildTitleLookupQuery(words));
+  const response = await executeCellarSparql(buildTitleLookupQuery(words), {
+    timeoutMs: CELLAR_TITLE_TIMEOUT_MS,
+  });
   const rows = parseCellarSparqlRows(response);
   return rows
     .filter((row) => row.work)
@@ -493,10 +506,17 @@ function hysSearchQueries(input: DossierEnrichInput): string[] {
     const match = input.comNumber.match(/COM\s*\(\s*(\d{4})\s*\)\s*(\d+)/i);
     if (match) queries.push(`COM(${match[1]}) ${Number(match[2])}`);
   }
-  const title = input.titleEn ?? input.title;
-  if (title) {
-    const words = [...titleWords(title)].slice(0, 5);
-    if (words.length >= 2) queries.push(words.slice(0, 4).join(" "));
+  // Title-only HYS search is slow/noisy; only use it when we lack procedure + COM.
+  const hasProcedure =
+    Boolean(input.procedureId) &&
+    input.procedureId !== "onbekend" &&
+    isPlausibleStoredProcedure(input.procedureId!);
+  if (!input.comNumber && !hasProcedure) {
+    const title = input.titleEn ?? input.title;
+    if (title) {
+      const words = [...titleWords(title)].slice(0, 5);
+      if (words.length >= 2) queries.push(words.slice(0, 4).join(" "));
+    }
   }
   return [...new Set(queries)].slice(0, 2);
 }
@@ -746,7 +766,7 @@ export async function enrichDossierFromSources(
     resolved.titleEn ?? resolved.title ?? targetDossier?.titleEn ?? targetDossier?.title ?? "",
   );
 
-  // 1) Local catalog
+  // 1) Local catalog (sync, cheap)
   let linkedFromCatalog = 0;
   if (targetDossier) {
     const catalogMatches = collectCatalogMatches(
@@ -775,7 +795,32 @@ export async function enrichDossierFromSources(
     });
   }
 
-  // 2) CELEX
+  const looksLikeIni =
+    (resolved.procedureId &&
+      isPlausibleStoredProcedure(resolved.procedureId) &&
+      /\((INI|INL|NLE)\)/i.test(resolved.procedureId)) ||
+    ((!resolved.procedureId ||
+      resolved.procedureId === "onbekend" ||
+      !isPlausibleStoredProcedure(resolved.procedureId)) &&
+      !resolved.comNumber &&
+      !resolved.celexNumber &&
+      (resolved.seedEpIdentifiers?.length ?? 0) > 0 &&
+      !extractProcedureIdFromText(
+        [resolved.title, resolved.titleEn].filter(Boolean).join(" "),
+      ) &&
+      !extractComNumberFromText(
+        [resolved.title, resolved.titleEn].filter(Boolean).join(" "),
+      ));
+
+  const seedIds = resolved.seedEpIdentifiers ?? [];
+  const hysQueries = looksLikeIni ? [] : hysSearchQueries(resolved);
+  const hasProcedure =
+    Boolean(resolved.procedureId) &&
+    resolved.procedureId !== "onbekend" &&
+    isPlausibleStoredProcedure(resolved.procedureId!);
+
+  // 2) Parallel wave: CELEX + procedure + HYS + EP related graph
+  // (EP graph first-class — often yields COM for a second CELEX pass.)
   const celexToQuery = new Set<string>();
   if (resolved.celexNumber) celexToQuery.add(resolved.celexNumber);
   for (const extra of resolved.extraCelex ?? []) {
@@ -784,82 +829,239 @@ export async function enrichDossierFromSources(
   const derivedCelex = comNumberToCelex(resolved.comNumber);
   if (derivedCelex) celexToQuery.add(derivedCelex);
 
-  let celexFetched = 0;
-  const celexErrors: string[] = [];
-  for (const celex of celexToQuery) {
-    try {
-      const docs = await fetchByCelex(celex);
-      celexFetched += docs.length;
-      fetchedDocs.push(...docs);
-      if (docs.length > 0) sources.push(`CELEX ${celex}`);
-    } catch (error) {
-      console.warn(`[dossier-enrich] CELEX ${celex} failed:`, error);
-      celexErrors.push(celex);
-    }
-  }
-  if (celexToQuery.size === 0) {
-    attempts.push({
-      source: "Cellar / EUR-Lex (CELEX)",
-      status: "skipped",
-      fetched: 0,
-      detail: "Geen CELEX/COM beschikbaar",
-    });
-  } else {
-    attempts.push({
-      source: "Cellar / EUR-Lex (CELEX)",
-      status: celexErrors.length === celexToQuery.size ? "error" : celexFetched > 0 ? "ok" : "empty",
-      fetched: celexFetched,
-      detail: [...celexToQuery].join(", "),
-    });
-  }
+  const procVariants = hasProcedure ? procedureIdVariants(resolved.procedureId!) : [];
 
-  // 3) Procedure in Cellar — typed id first; bare variants only if empty
-  const procVariants =
-    resolved.procedureId && resolved.procedureId !== "onbekend"
-      ? procedureIdVariants(resolved.procedureId)
-      : [];
-  let procedureFetched = 0;
-  if (procVariants.length === 0) {
-    attempts.push({
-      source: "Cellar (procedure)",
-      status: "skipped",
-      fetched: 0,
-      detail: "Geen procedure-ID",
-    });
-  } else {
-    let procError: string | null = null;
-    const primary = procVariants[0]!;
-    const rest = procVariants.slice(1);
-    for (const variant of [primary, ...rest]) {
-      try {
-        const docs = await fetchByProcedure(variant);
-        procedureFetched += docs.length;
-        fetchedDocs.push(...docs);
-        if (docs.length > 0) {
-          sources.push(`Procedure ${variant}`);
-          break; // enough — avoid extra SPARQL round-trips
-        }
-      } catch (error) {
-        console.warn(`[dossier-enrich] procedure ${variant} failed:`, error);
-        procError = error instanceof Error ? error.message : "mislukt";
+  const [celexResult, procedureResult, hysResult, epGraphResult] = await Promise.all([
+    (async (): Promise<EnrichAttempt & { docs: Document[] }> => {
+      if (celexToQuery.size === 0) {
+        return {
+          source: "Cellar / EUR-Lex (CELEX)",
+          status: "skipped",
+          fetched: 0,
+          detail: "Geen CELEX/COM beschikbaar",
+          docs: [],
+        };
       }
-    }
+      const docs: Document[] = [];
+      const errors: string[] = [];
+      await Promise.all(
+        [...celexToQuery].map(async (celex) => {
+          try {
+            const found = await fetchByCelex(celex);
+            docs.push(...found);
+            if (found.length > 0) sources.push(`CELEX ${celex}`);
+          } catch (error) {
+            console.warn(`[dossier-enrich] CELEX ${celex} failed:`, error);
+            errors.push(celex);
+          }
+        }),
+      );
+      return {
+        source: "Cellar / EUR-Lex (CELEX)",
+        status:
+          errors.length === celexToQuery.size ? "error" : docs.length > 0 ? "ok" : "empty",
+        fetched: docs.length,
+        detail: [...celexToQuery].join(", "),
+        docs,
+      };
+    })(),
+    (async (): Promise<EnrichAttempt & { docs: Document[] }> => {
+      if (procVariants.length === 0) {
+        return {
+          source: "Cellar (procedure)",
+          status: "skipped",
+          fetched: 0,
+          detail: "Geen procedure-ID",
+          docs: [],
+        };
+      }
+      let procError: string | null = null;
+      const docs: Document[] = [];
+      for (const variant of procVariants) {
+        try {
+          const found = await fetchByProcedure(variant);
+          docs.push(...found);
+          if (found.length > 0) {
+            sources.push(`Procedure ${variant}`);
+            break;
+          }
+        } catch (error) {
+          console.warn(`[dossier-enrich] procedure ${variant} failed:`, error);
+          procError = error instanceof Error ? error.message : "mislukt";
+        }
+      }
+      return {
+        source: "Cellar (procedure)",
+        status: procError && docs.length === 0 ? "error" : docs.length > 0 ? "ok" : "empty",
+        fetched: docs.length,
+        detail: procError ?? procVariants.join(" · "),
+        docs,
+      };
+    })(),
+    (async (): Promise<EnrichAttempt & { docs: Document[] }> => {
+      if (hysQueries.length === 0) {
+        return {
+          source: "Have Your Say",
+          status: "skipped",
+          fetched: 0,
+          detail: looksLikeIni
+            ? "Niet van toepassing (INI/EP-eigen initiatief zonder COM)"
+            : "Geen zoektekst (titel/COM)",
+          docs: [],
+        };
+      }
+      let hysFetched = 0;
+      let hysError: string | null = null;
+      const docs: Document[] = [];
+      for (const query of hysQueries) {
+        try {
+          const found = await searchHaveYourSayByText(query, {
+            limit: ENRICH_HYS_LIMIT,
+            timeoutMs: HYS_ENRICH_TIMEOUT_MS,
+          });
+          const filtered = targetDossier
+            ? found.filter((doc) => documentMatchesDossier(doc, targetDossier, dossierTitleWords))
+            : [];
+          hysFetched += filtered.length;
+          docs.push(...filtered);
+        } catch (error) {
+          console.warn("[dossier-enrich] HYS search failed:", error);
+          hysError = error instanceof Error ? error.message : "mislukt";
+          break; // fail fast — don't burn a second HYS round-trip after timeout
+        }
+      }
+      if (hysFetched > 0) sources.push("Have Your Say");
+      return {
+        source: "Have Your Say",
+        status: hysError && hysFetched === 0 ? "error" : hysFetched > 0 ? "ok" : "empty",
+        fetched: hysFetched,
+        detail: hysError ? `${hysQueries.join(" · ")} — ${hysError}` : hysQueries.join(" · "),
+        docs,
+      };
+    })(),
+    (async (): Promise<EnrichAttempt & { docs: Document[] }> => {
+      if (seedIds.length === 0) {
+        return {
+          source: "EP gerelateerde documenten",
+          status: "skipped",
+          fetched: 0,
+          detail: "Geen EP-document-ID’s in dossier",
+          docs: [],
+        };
+      }
+      try {
+        const graphDocs = await fetchEpRelatedGraph(seedIds);
+        if (graphDocs.length > 0) sources.push("EP gerelateerd");
+        return {
+          source: "EP gerelateerde documenten",
+          status: graphDocs.length > 0 ? "ok" : "empty",
+          fetched: graphDocs.length,
+          detail: `${seedIds.length} start-ID(s)`,
+          docs: graphDocs,
+        };
+      } catch (error) {
+        return {
+          source: "EP gerelateerde documenten",
+          status: "error",
+          fetched: 0,
+          detail: error instanceof Error ? error.message : "mislukt",
+          docs: [],
+        };
+      }
+    })(),
+  ]);
+
+  for (const result of [celexResult, procedureResult, hysResult, epGraphResult]) {
     attempts.push({
-      source: "Cellar (procedure)",
-      status: procError && procedureFetched === 0 ? "error" : procedureFetched > 0 ? "ok" : "empty",
-      fetched: procedureFetched,
-      detail: procError ?? procVariants.join(" · "),
+      source: result.source,
+      status: result.status,
+      fetched: result.fetched,
+      detail: result.detail,
+    });
+    fetchedDocs.push(...result.docs);
+  }
+
+  let celexFetched = celexResult.fetched;
+  let procedureFetched = procedureResult.fetched;
+
+  // 3) Re-resolve COM/CELEX from EP graph, then second-pass CELEX if new ids appeared
+  const beforeCom = resolved.comNumber;
+  const beforeCelex = resolved.celexNumber;
+  resolved = resolveIdentifiersFromCatalog(
+    resolved,
+    targetDossier,
+    [
+      ...existingDocuments,
+      ...fetchedDocs.map((d) =>
+        targetDossier ? { ...d, dossierId: targetDossier.id } : d,
+      ),
+    ],
+  );
+  const followUpCelex = new Set<string>();
+  const newDerived = comNumberToCelex(resolved.comNumber);
+  if (newDerived && !celexToQuery.has(newDerived)) followUpCelex.add(newDerived);
+  if (
+    resolved.celexNumber &&
+    resolved.celexNumber !== beforeCelex &&
+    !celexToQuery.has(resolved.celexNumber)
+  ) {
+    followUpCelex.add(resolved.celexNumber);
+  }
+  if (followUpCelex.size > 0) {
+    let followFetched = 0;
+    const followErrors: string[] = [];
+    await Promise.all(
+      [...followUpCelex].map(async (celex) => {
+        try {
+          const docs = await fetchByCelex(celex);
+          followFetched += docs.length;
+          fetchedDocs.push(...docs);
+          if (docs.length > 0) sources.push(`CELEX ${celex}`);
+        } catch (error) {
+          console.warn(`[dossier-enrich] follow-up CELEX ${celex} failed:`, error);
+          followErrors.push(celex);
+        }
+      }),
+    );
+    celexFetched += followFetched;
+    attempts.push({
+      source: "Cellar / EUR-Lex (CELEX, 2e pass)",
+      status:
+        followErrors.length === followUpCelex.size
+          ? "error"
+          : followFetched > 0
+            ? "ok"
+            : "empty",
+      fetched: followFetched,
+      detail: [
+        ...followUpCelex,
+        resolved.comNumber && resolved.comNumber !== beforeCom
+          ? `via ${resolved.comNumber}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(", "),
     });
   }
 
-  // 4) Cellar title search — skip when CELEX/procedure already yielded docs
-  // (CONTAINS title queries often burn 45s and time out on Vercel).
-  if (celexFetched > 0 || procedureFetched > 0) {
+  // 4) Cellar title — skip when we have a procedure id (already queried) or any hits.
+  // CONTAINS title SPARQL routinely times out (~45s) and blocked the whole enrich.
+  if (celexFetched > 0 || procedureFetched > 0 || epGraphResult.fetched > 0) {
     attempts.push({
       source: "Cellar (titel)",
       status: "skipped",
       fetched: 0,
-      detail: "Overgeslagen — al treffers via CELEX/procedure",
+      detail:
+        epGraphResult.fetched > 0 && celexFetched === 0 && procedureFetched === 0
+          ? "Overgeslagen — EP-documenten al gevonden (titel-SPARQL te traag)"
+          : "Overgeslagen — al treffers via CELEX/procedure/EP",
+    });
+  } else if (hasProcedure) {
+    attempts.push({
+      source: "Cellar (titel)",
+      status: "skipped",
+      fetched: 0,
+      detail: "Overgeslagen — procedure-ID al bevraagd (titel-SPARQL te traag)",
     });
   } else if (dossierTitleWords.size >= 2) {
     try {
@@ -879,11 +1081,15 @@ export async function enrichDossierFromSources(
       });
       if (filtered.length > 0) sources.push("Cellar titel");
     } catch (error) {
+      const msg = error instanceof Error ? error.message : "mislukt";
+      const aborted = /aborted|timeout/i.test(msg);
       attempts.push({
         source: "Cellar (titel)",
         status: "error",
         fetched: 0,
-        detail: error instanceof Error ? error.message : "mislukt",
+        detail: aborted
+          ? `Timeout (${CELLAR_TITLE_TIMEOUT_MS / 1000}s) — titelzoektocht afgebroken`
+          : msg,
       });
     }
   } else {
@@ -895,7 +1101,7 @@ export async function enrichDossierFromSources(
     });
   }
 
-  // 5) COM fallback
+  // 5) COM fallback only when we still have COM but no Cellar hits
   if (celexFetched === 0 && procedureFetched === 0 && resolved.comNumber) {
     try {
       const recent = await fetchCellarDocuments({
@@ -923,99 +1129,22 @@ export async function enrichDossierFromSources(
     }
   }
 
-  // 6) Have Your Say — skip for pure EP own-initiative shells (no COM / no COD path)
-  const looksLikeIni =
-    (resolved.procedureId &&
-      isPlausibleStoredProcedure(resolved.procedureId) &&
-      /\((INI|INL|NLE)\)/i.test(resolved.procedureId)) ||
-    ((!resolved.procedureId ||
-      resolved.procedureId === "onbekend" ||
-      !isPlausibleStoredProcedure(resolved.procedureId)) &&
-      !resolved.comNumber &&
-      !resolved.celexNumber &&
-      (resolved.seedEpIdentifiers?.length ?? 0) > 0 &&
-      !extractProcedureIdFromText(
-        [resolved.title, resolved.titleEn].filter(Boolean).join(" "),
-      ) &&
-      !extractComNumberFromText(
-        [resolved.title, resolved.titleEn].filter(Boolean).join(" "),
-      ));
-  const hysQueries = looksLikeIni ? [] : hysSearchQueries(resolved);
-  if (hysQueries.length === 0) {
-    attempts.push({
-      source: "Have Your Say",
-      status: "skipped",
-      fetched: 0,
-      detail: looksLikeIni
-        ? "Niet van toepassing (INI/EP-eigen initiatief zonder COM)"
-        : "Geen zoektekst (titel/COM)",
-    });
-  } else {
-    let hysFetched = 0;
-    let hysError: string | null = null;
-    for (const query of hysQueries) {
-      try {
-        const docs = await searchHaveYourSayByText(query, { limit: ENRICH_HYS_LIMIT });
-        const filtered = targetDossier
-          ? docs.filter((doc) => documentMatchesDossier(doc, targetDossier, dossierTitleWords))
-          : [];
-        hysFetched += filtered.length;
-        fetchedDocs.push(...filtered);
-      } catch (error) {
-        console.warn("[dossier-enrich] HYS search failed:", error);
-        hysError = error instanceof Error ? error.message : "mislukt";
-      }
-    }
-    attempts.push({
-      source: "Have Your Say",
-      status: hysError && hysFetched === 0 ? "error" : hysFetched > 0 ? "ok" : "empty",
-      fetched: hysFetched,
-      detail: hysQueries.join(" · "),
-    });
-    if (hysFetched > 0) sources.push("Have Your Say");
-  }
-
-  // 7) EP related graph
-  const seedIds = resolved.seedEpIdentifiers ?? [];
-  if (seedIds.length > 0) {
-    try {
-      const graphDocs = await fetchEpRelatedGraph(seedIds);
-      fetchedDocs.push(...graphDocs);
-      attempts.push({
-        source: "EP gerelateerde documenten",
-        status: graphDocs.length > 0 ? "ok" : "empty",
-        fetched: graphDocs.length,
-        detail: `${seedIds.length} start-ID(s)`,
-      });
-      if (graphDocs.length > 0) sources.push("EP gerelateerd");
-    } catch (error) {
-      attempts.push({
-        source: "EP gerelateerde documenten",
-        status: "error",
-        fetched: 0,
-        detail: error instanceof Error ? error.message : "mislukt",
-      });
-    }
-  } else {
-    attempts.push({
-      source: "EP gerelateerde documenten",
-      status: "skipped",
-      fetched: 0,
-      detail: "Geen EP-document-ID’s in dossier",
-    });
-  }
-
-  // 8) EP year/title scan — skip when CELEX + related EP already covered the file
+  // 6) EP year/title scan — skip when related EP already covered the file
   const alreadyHasEp =
-    fetchedDocs.some((d) => d.source === "ep_open_data" || d.metadata?.accessMethod === "ep_open_data_enrich");
-  if (celexFetched > 0 && alreadyHasEp) {
+    fetchedDocs.some(
+      (d) => d.source === "ep_open_data" || d.metadata?.accessMethod === "ep_open_data_enrich",
+    ) || epGraphResult.fetched > 0;
+  if (alreadyHasEp && (celexFetched > 0 || epGraphResult.fetched >= 2)) {
     attempts.push({
       source: "EP Open Data (jaar/titel)",
       status: "skipped",
       fetched: 0,
-      detail: "Overgeslagen — CELEX + EP-gerelateerd al gevonden",
+      detail: "Overgeslagen — EP-gerelateerd al voldoende",
     });
-  } else if (dossierTitleWords.size >= 2 || (resolved.procedureId && resolved.procedureId !== "onbekend")) {
+  } else if (
+    dossierTitleWords.size >= 2 ||
+    (resolved.procedureId && resolved.procedureId !== "onbekend")
+  ) {
     try {
       const epDocs = await fetchEpByProcedureOrTitle({
         procedureId: resolved.procedureId,

@@ -33,7 +33,8 @@ export interface AutoSyncRunResult {
 let syncInFlight: Promise<AutoSyncRunResult> | null = null;
 
 const SUBSTANTIAL_NL_DOCS = 100;
-const SUBSTANTIAL_EU_DOCS = 50;
+/** Below this, treat the EU catalog as incomplete and run a full ~2-year sync. */
+const SUBSTANTIAL_EU_DOCS = 300;
 
 function countLiveNlDocuments(): number {
   return getAllDocuments().filter(
@@ -112,7 +113,14 @@ export async function runAutoSync(
     let euDocuments = 0;
     const startedAt = new Date().toISOString();
     const lastSync = getLastAutoSyncAt();
-    const incremental = lastSync ? { since: lastSync } : undefined;
+    // First / cold sync: full ~2-year EU window (NL-style). Later runs stay
+    // incremental — unless the local EU catalog is still thin (old 90-day sync).
+    const nlOptions = lastSync ? { since: lastSync } : undefined;
+    const euCatalogThin = countLiveEuDocuments() < SUBSTANTIAL_EU_DOCS;
+    const euOptions =
+      lastSync && !euCatalogThin
+        ? { since: lastSync }
+        : { historical: true as const };
 
     const yieldToUi = () =>
       new Promise<void>((resolve) => {
@@ -121,7 +129,7 @@ export async function runAutoSync(
 
     onProgress?.({ phase: "NL" });
     try {
-      const nlData = await postSourceSync("all", incremental);
+      const nlData = await postSourceSync("all", nlOptions);
       await yieldToUi();
       const nlOutcome = applySyncResponse(nlData, "NL");
       nlDocuments = nlOutcome.totalDocuments;
@@ -150,7 +158,7 @@ export async function runAutoSync(
 
     onProgress?.({ phase: "EU" });
     try {
-      const euData = await postSourceSync("all_eu", incremental);
+      const euData = await postSourceSync("all_eu", euOptions);
       await yieldToUi();
       const euOutcome = applySyncResponse(euData, "EU");
       euDocuments = euOutcome.totalDocuments;

@@ -11,10 +11,11 @@ import {
 
 type CellarSource = Extract<EuropeanSource, "eur_lex" | "cellar" | "official_journal">;
 
+/** Per-page SPARQL limits — raised toward NL-scale page sizes (~100). */
 const SYNC_LIMITS: Record<CellarSource, number> = {
-  eur_lex: 40,
-  cellar: 35,
-  official_journal: 15,
+  eur_lex: 100,
+  cellar: 100,
+  official_journal: 50,
 };
 
 const syncState: Record<
@@ -38,13 +39,14 @@ export function createCellarSourceAdapter(sourceId: CellarSource): DocumentSourc
         const dateFrom = resolveEuSyncDateFrom(params);
         const page = params?.page ?? 1;
         const limit = SYNC_LIMITS[sourceId];
-        const offset = params?.historical ? (page - 1) * limit : 0;
+        const offset = (page - 1) * limit;
         const documents = await fetchCellarDocuments({
           source: sourceId,
           dateFrom,
           limit,
           offset: offset > 0 ? offset : undefined,
-          requireTitleOrCelex: Boolean(params?.historical),
+          // Prefer identifiable works on every sync so ingest quality stays high.
+          requireTitleOrCelex: true,
         });
         syncState[sourceId].lastSync = new Date().toISOString();
         syncState[sourceId].lastCount = documents.length;
