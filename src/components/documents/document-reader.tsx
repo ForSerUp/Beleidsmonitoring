@@ -220,7 +220,10 @@ export function DocumentReader({
   const docxPreviewSrc =
     canPreviewDocx && resourceUrl ? toDocxPreviewSrc(resourceUrl) : null;
   const inlinePreviewSrc = embedSrc ?? docxPreviewSrc;
-  const defaultTab = preferPdf && inlinePreviewSrc ? "bijlage" : "tekst";
+  const defaultTab =
+    inlinePreviewSrc && (preferPdf || docxPreviewSrc)
+      ? "bijlage"
+      : "tekst";
 
   const matchedTerms = useMemo(
     () => (query ? matchedTermsFromQuery(resolvedDocument, query) : []),
