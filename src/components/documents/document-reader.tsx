@@ -21,6 +21,10 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { buildTweedeKamerResourceUrl } from "@/lib/sources/tweede-kamer";
 import {
+  isDocxContentType,
+  isPdfContentType,
+} from "@/lib/documents/attachment-proxy";
+import {
   resolveEpPdfUrl,
   resolveEpSourceUrl,
 } from "@/lib/sources/eu/ep-open-data-client";
@@ -31,10 +35,18 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function isPdfContentType(contentType: string | null): boolean {
-  if (!contentType) return true; // unknown — try embed (proxy will reject non-PDF)
-  const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  return mime === "application/pdf" || mime === "application/x-pdf";
+function isPdfContentTypeLocal(contentType: string | null): boolean {
+  if (!contentType) return true;
+  return isPdfContentType(contentType);
+}
+
+function toEmbeddablePdfSrc(pdfUrl: string): string {
+  if (pdfUrl.startsWith("/")) return pdfUrl;
+  return `/api/documents/pdf?url=${encodeURIComponent(pdfUrl)}`;
+}
+
+function toDocxPreviewSrc(resourceUrl: string): string {
+  return `/api/documents/preview?url=${encodeURIComponent(resourceUrl)}`;
 }
 
 function friendlyMimeLabel(contentType: string | null): string {
@@ -60,12 +72,9 @@ function matchedTermsFromQuery(document: Document, query: string): string[] {
   return terms.filter((term) => haystack.includes(term.toLowerCase()));
 }
 
-/** Server-proxied bronnen laden we via `/api/documents/pdf` zodat X-Frame-Options
- * van de bron het inline embedden niet kan blokkeren. Lokale, same-origin
- * bestanden (het demo-voorbeeld) hebben die proxy niet nodig. */
+/** Server-proxied bronnen voor inline PDF (iframe). */
 function toEmbeddableSrc(pdfUrl: string): string {
-  if (pdfUrl.startsWith("/")) return pdfUrl;
-  return `/api/documents/pdf?url=${encodeURIComponent(pdfUrl)}`;
+  return toEmbeddablePdfSrc(pdfUrl);
 }
 
 function cacheUpdatedDocument(document: Document): void {
@@ -190,11 +199,15 @@ export function DocumentReader({
   // responses are rejected by `/api/documents/pdf` with a readable error page.
   const canEmbedPdf =
     Boolean(resourceUrl) &&
-    (Boolean(metadataPdfUrl) || isPdfContentType(contentType));
+    (Boolean(metadataPdfUrl) || isPdfContentTypeLocal(contentType));
+  const canPreviewDocx =
+    Boolean(resourceUrl) && isDocxContentType(contentType);
   const embedSrc =
     canEmbedPdf && resourceUrl ? toEmbeddableSrc(resourceUrl) : null;
-  // Text/summary first unless preferPdf is set and we have an embeddable URL.
-  const defaultTab = preferPdf && embedSrc ? "pdf" : "tekst";
+  const docxPreviewSrc =
+    canPreviewDocx && resourceUrl ? toDocxPreviewSrc(resourceUrl) : null;
+  const inlinePreviewSrc = embedSrc ?? docxPreviewSrc;
+  const defaultTab = preferPdf && inlinePreviewSrc ? "bijlage" : "tekst";
 
   const matchedTerms = useMemo(
     () => (query ? matchedTermsFromQuery(resolvedDocument, query) : []),
@@ -230,9 +243,9 @@ export function DocumentReader({
           <ScrollText className="h-3.5 w-3.5" />
           Tekst
         </TabsTrigger>
-        <TabsTrigger value="pdf" className="gap-1.5">
+        <TabsTrigger value="bijlage" className="gap-1.5">
           <FileText className="h-3.5 w-3.5" />
-          PDF
+          Bijlage
         </TabsTrigger>
       </TabsList>
 
@@ -279,8 +292,8 @@ export function DocumentReader({
         </div>
       </TabsContent>
 
-      <TabsContent value="pdf">
-        {embedSrc ? (
+      <TabsContent value="bijlage">
+        {inlinePreviewSrc ? (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
               <div className="flex items-center gap-2.5">
@@ -288,8 +301,10 @@ export function DocumentReader({
                 <div>
                   <p className="text-sm font-medium text-slate-900">
                     {isDemoSeed
-                      ? "Voorbeeld-PDF (demomodus)"
-                      : "PDF-document"}
+                      ? "Voorbeeldbijlage (demomodus)"
+                      : docxPreviewSrc
+                        ? "Word-document (HTML-preview)"
+                        : "PDF-document"}
                   </p>
                   <p className="text-xs text-slate-500">
                     {isDemoSeed
@@ -332,25 +347,25 @@ export function DocumentReader({
             {showEmbed && (
               <div className="overflow-hidden rounded-2xl border border-slate-200">
                 <iframe
-                  src={embedSrc}
-                  title={`PDF-preview: ${resolvedDocument.title}`}
+                  src={inlinePreviewSrc}
+                  title={`Bijlage-preview: ${resolvedDocument.title}`}
                   className="h-[70vh] w-full bg-white"
                 />
               </div>
             )}
           </div>
-        ) : resourceUrl && !isPdfContentType(contentType) ? (
+        ) : resourceUrl && !isPdfContentTypeLocal(contentType) && !canPreviewDocx ? (
           <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-amber-300 bg-amber-50/60 px-6 py-10 text-center">
             <FileText className="h-10 w-10 text-amber-600" />
             <p className="text-sm font-medium text-slate-900">
-              Geen PDF-preview — dit is een {friendlyMimeLabel(contentType)}
+              Geen preview — dit is een {friendlyMimeLabel(contentType)}
             </p>
             <p className="max-w-md text-xs text-slate-600">
-              De Tweede Kamer levert dit document als bijlage (
+              Dit bestandstype kan niet inline worden getoond (
               {contentType}
               {contentLength ? ` · ${formatBytes(contentLength)}` : ""}
-              ), niet als PDF. Download of open het bestand bij de bron, of
-              bekijk de tekst in het tabblad Tekst.
+              ). Download of open het bestand bij de bron, of bekijk de tekst in
+              het tabblad Tekst.
             </p>
             <div className="flex flex-wrap justify-center gap-2">
               <Button asChild size="sm">

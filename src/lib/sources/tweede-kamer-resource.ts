@@ -1,5 +1,10 @@
 import type { Document } from "@/lib/types";
 import { buildTweedeKamerResourceUrl } from "@/lib/sources/tweede-kamer";
+import { extractDocxPlainText } from "@/lib/documents/docx-text";
+import {
+  isDocxContentType,
+  normalizeContentType,
+} from "@/lib/documents/attachment-proxy";
 
 /** Preview caps for interactive HTTP sync (not archive workers). */
 const PREVIEW_MAX_RESOURCE_BYTES = 15 * 1024 * 1024;
@@ -93,8 +98,8 @@ function withMetadata(
  *
  * - `application/pdf` → tekstextractie via `pdf-parse` (eerste pagina's).
  * - `text/plain` / `text/html` → tekst direct gebruiken (HTML gestript).
- * - overige contenttypes (docx, afbeeldingen, …) → bijlage blijft gekoppeld
- *   via `metadata.resourceUrl`, maar wordt niet automatisch uitgelezen.
+ * - `application/vnd...wordprocessingml.document` → mammoth tekstextractie.
+ * - overige binaire types → bijlage gekoppeld, geen extractie.
  *
  * Faalt nooit: bij fouten wordt het originele document teruggegeven met een
  * verklarende notitie in `metadata.resourceNote`.
@@ -112,7 +117,7 @@ export async function enrichDocumentWithResourceText(
   const contentType =
     typeof doc.metadata.contentType === "string" &&
     doc.metadata.contentType.length > 0
-      ? doc.metadata.contentType.toLowerCase()
+      ? normalizeContentType(doc.metadata.contentType)
       : null;
   if (!contentType) return doc;
 
@@ -152,6 +157,42 @@ export async function enrichDocumentWithResourceText(
           resourceExtracted: false,
           resourceNote:
             "PDF-bijlage gekoppeld; automatische tekstextractie leverde geen tekst op.",
+          resourceArchiveMode: archiveMode,
+        });
+      }
+      const extracted = truncate(text, limits.maxChars);
+      return {
+        ...doc,
+        bodyText: extracted,
+        summary:
+          doc.summary && doc.summary.length > 40
+            ? doc.summary
+            : truncate(text, 400),
+        metadata: {
+          ...doc.metadata,
+          resourceUrl,
+          resourceProcessedAt: processedAt,
+          resourceExtracted: true,
+          resourceArchiveMode: archiveMode,
+        },
+      };
+    }
+
+    if (isDocxContentType(contentType)) {
+      const response = await fetch(resourceUrl, { next: { revalidate: 0 } });
+      if (!response.ok) {
+        throw new Error(`Bijlage-resource HTTP ${response.status}`);
+      }
+      const text = await extractDocxPlainText(
+        Buffer.from(await response.arrayBuffer()),
+      );
+      if (!text) {
+        return withMetadata(doc, {
+          resourceUrl,
+          resourceProcessedAt: processedAt,
+          resourceExtracted: false,
+          resourceNote:
+            "Word-bijlage gekoppeld; automatische tekstextractie leverde geen tekst op.",
           resourceArchiveMode: archiveMode,
         });
       }
