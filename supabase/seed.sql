@@ -1,0 +1,13 @@
+-- Optional seed placeholder for Supabase.
+-- In fase 1 gebruikt de app TypeScript seed data (src/lib/data/seed).
+-- Documenten landen live via /api/sources/sync (bm_documents) zodra
+-- NEXT_PUBLIC_DEMO_MODE=false staat.
+--
+-- Profiel-rijen (bm_profiles) worden automatisch aangemaakt door de
+-- bm_on_auth_user_created trigger uit 001_initial.sql bij het registreren
+-- van een nieuwe auth.users rij. Handmatig bootstrappen is normaliter niet
+-- nodig, maar kan als volgt:
+--
+-- insert into public.bm_profiles (id, full_name, organisation, email)
+-- values (auth.uid(), 'Demo Gebruiker', 'MVO Nederland', 'demo@beleidsmonitor.nl')
+-- on conflict (id) do nothing;

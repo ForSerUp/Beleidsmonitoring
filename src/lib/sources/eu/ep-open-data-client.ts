@@ -1,0 +1,642 @@
+export const EP_OPEN_DATA_BASE = "https://data.europarl.europa.eu/api/v2";
+
+/** Host for EP Open Data file distribution (`is_exemplified_by` relative paths). */
+export const EP_OPEN_DATA_HOST = "https://data.europarl.europa.eu";
+
+/** Bump when EP Open Data normalization changes — clears stale browser cache. */
+export const EP_OPEN_DATA_ADAPTER_VERSION = 4;
+
+export interface EpOpenDataRow {
+  id?: string;
+  type?: string;
+  identifier?: string;
+  label?: string;
+  work_type?: string;
+  process_id?: string;
+  process_type?: string;
+  document_date?: string;
+  title?: Record<string, string> | string;
+  title_dcterms?: Record<string, string> | string;
+  title_alternative?: Record<string, string> | string;
+  is_realized_by?: Array<{
+    title?: Record<string, string> | string;
+    title_alternative?: Record<string, string> | string;
+    language?: string;
+    is_embodied_by?: Array<{
+      is_exemplified_by?: string;
+      media_type?: string;
+      format?: string;
+    }>;
+  }>;
+  creator?: string[];
+  adopts?: string[];
+  epNumber?: string;
+  [key: string]: unknown;
+}
+
+interface EpOpenDataResponse {
+  data?: EpOpenDataRow[];
+  meta?: { total?: number; offset?: number; limit?: number };
+}
+
+const EP_REFERENCE_TITLE_RE =
+  /^(?:A\d{1,2}-\d{3,5}\/\d{4}|A-\d+-\d{4}-\d+|(?:[A-Z]{2,5}-(?:AD|PR|TA|RC)-\d+)|AD-PE\d+\.\d+|PE\d+\.\d+(?:v\d+)?)$/i;
+
+/**
+ * OEIL procedure refs look like `2025/0261(COD)`.
+ * Do NOT treat Council interinstitutional refs (`C10-0193/2025`) as procedures —
+ * a naive `\d{4}/\d+` match returns the bogus `0193/2025`.
+ */
+const EP_PROCEDURE_TYPED_RE = /\b((?:19|20)\d{2}\/\d{1,4}\([A-Z]{2,4}\))\b/i;
+const EP_PROCEDURE_BARE_RE = /\b((?:19|20)\d{2}\/\d{1,4})\b/;
+
+const NL_LANG_URI = /\/language\/(?:NLD|DUTCH|NL)\b/i;
+const EN_LANG_URI = /\/language\/ENG\b/i;
+
+export async function fetchEpOpenData(
+  path: string,
+  params: Record<string, string | number | undefined>,
+): Promise<EpOpenDataRow[]> {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") {
+      search.set(key, String(value));
+    }
+  }
+
+  const url = `${EP_OPEN_DATA_BASE}/${path}?${search.toString()}`;
+  const response = await fetch(url, {
+    headers: { Accept: "application/ld+json" },
+    signal: AbortSignal.timeout(45_000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`EP Open Data HTTP ${response.status} (${path})`);
+  }
+
+  const payload = (await response.json()) as EpOpenDataResponse;
+  return payload.data ?? [];
+}
+
+/** True when a string is an EP document reference, not a human-readable title. */
+export function isEpReferenceTitle(title: string | null | undefined): boolean {
+  if (!title?.trim()) return true;
+  return EP_REFERENCE_TITLE_RE.test(title.trim());
+}
+
+export function pickMultilingualText(
+  value: Record<string, string> | string | undefined | null,
+  prefer: string[] = ["nl", "NL", "en", "EN"],
+): string | null {
+  if (!value) return null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  for (const key of prefer) {
+    const text = value[key];
+    if (typeof text === "string" && text.trim()) return text.trim();
+  }
+  for (const text of Object.values(value)) {
+    if (typeof text === "string" && text.trim()) return text.trim();
+  }
+  return null;
+}
+
+function expressionTexts(row: EpOpenDataRow): string[] {
+  const texts: string[] = [];
+  const pushAll = (value: Record<string, string> | string | undefined | null) => {
+    if (!value) return;
+    if (typeof value === "string") {
+      if (value.trim()) texts.push(value.trim());
+      return;
+    }
+    for (const text of Object.values(value)) {
+      if (typeof text === "string" && text.trim()) texts.push(text.trim());
+    }
+  };
+
+  for (const expr of row.is_realized_by ?? []) {
+    // Scan every language — COM/procedure refs often appear only in some
+    // title_alternative locales (e.g. SK/EN alt), not in NL display titles.
+    pushAll(expr.title_alternative);
+    pushAll(expr.title);
+  }
+  pushAll(row.title_alternative);
+  pushAll(row.title_dcterms);
+  pushAll(row.title);
+  return texts;
+}
+
+function epIdentifierHaystack(row: EpOpenDataRow): string {
+  return [
+    ...expressionTexts(row),
+    typeof row.label === "string" ? row.label : null,
+    typeof row.process_id === "string" ? row.process_id : null,
+  ]
+    .filter(Boolean)
+    .join(" \n ");
+}
+
+/** Normalize EP process ids to OEIL-style `YYYY/NNNN(TYPE)`. */
+export function formatEpProcedureId(
+  processId: string,
+  processType?: string | null,
+): string {
+  const trimmed = processId.trim();
+  if (trimmed.includes("(")) {
+    return trimmed.replace(/^(\d{4})-(\d+)/, "$1/$2");
+  }
+  const typeCode =
+    processType?.replace(/.*\//, "").replace(/[()]/g, "").toUpperCase() || "COD";
+  const withSlash = trimmed.replace(/^(\d{4})-(\d+)/, "$1/$2");
+  return `${withSlash}(${typeCode})`;
+}
+
+function isPlausibleProcedureId(value: string): boolean {
+  const match = value.trim().match(/^((?:19|20)\d{2})\/(\d{1,4})(?:\([A-Z]{2,4}\))?$/i);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const current = new Date().getFullYear();
+  return year >= 1990 && year <= current + 2;
+}
+
+/** Prefer typed OEIL ids (`YYYY/NNNN(COD)`) over bare `YYYY/NNNN`; reject C-doc lookalikes. */
+export function extractProcedureIdFromText(
+  text: string,
+  processType?: string | null,
+): string | null {
+  const typed = text.match(EP_PROCEDURE_TYPED_RE)?.[1];
+  if (typed && isPlausibleProcedureId(typed)) {
+    return typed.replace(/^(\d{4})-(\d+)/, "$1/$2");
+  }
+  const bare = text.match(EP_PROCEDURE_BARE_RE)?.[1];
+  if (bare && isPlausibleProcedureId(bare)) {
+    return formatEpProcedureId(bare, processType);
+  }
+  return null;
+}
+
+export function extractComNumberFromText(text: string): string | null {
+  const match = text.match(/\bCOM\s*\(\s*(\d{4})\s*\)\s*(\d{1,4})\b/i);
+  if (!match) return null;
+  return `COM(${match[1]}) ${Number(match[2])}`;
+}
+
+export function extractComNumberFromEpRow(row: EpOpenDataRow): string | null {
+  return extractComNumberFromText(epIdentifierHaystack(row));
+}
+
+export function extractProcedureIdFromEpRow(row: EpOpenDataRow): string | null {
+  if (typeof row.process_id === "string" && row.process_id.trim()) {
+    const formatted = formatEpProcedureId(row.process_id, row.process_type);
+    if (isPlausibleProcedureId(formatted.replace(/-/g, "/"))) return formatted;
+  }
+
+  if (typeof row.label === "string" && /^\d{4}\/\d+\([A-Z]+\)$/i.test(row.label.trim())) {
+    const label = row.label.trim();
+    if (isPlausibleProcedureId(label)) return label;
+  }
+
+  return extractProcedureIdFromText(epIdentifierHaystack(row), row.process_type);
+}
+
+export function extractEpCommittee(row: EpOpenDataRow): string | null {
+  const creators = row.creator;
+  if (!Array.isArray(creators)) return null;
+  for (const entry of creators) {
+    if (typeof entry === "string" && entry.startsWith("org/")) {
+      const code = entry.slice(4);
+      if (code && code !== "EU_PARLIAMENT") return code;
+    }
+  }
+  return null;
+}
+
+export function extractEpRapporteur(row: EpOpenDataRow): string | null {
+  for (const text of expressionTexts(row)) {
+    const match =
+      text.match(/Rapporteur(?: voor aviz)?:\s*([^-\n(]+)/i) ??
+      text.match(/Ponente:\s*([^-\n(]+)/i);
+    if (match?.[1]) return match[1].trim();
+  }
+  return null;
+}
+
+/**
+ * Resolve an EP Open Data `is_exemplified_by` path to an absolute URL.
+ *
+ * Relative paths like `distribution/doc/TA-10-2025-0177_nl.pdf` are served from
+ * `data.europarl.europa.eu` — NOT `www.europarl.europa.eu` (that host 404/202s).
+ */
+export function resolveEpDistributionUrl(pathOrUrl: string): string | null {
+  const raw = pathOrUrl.trim();
+  if (!raw) return null;
+
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      // Legacy bug: absolute URLs were built on www.europarl with the relative
+      // distribution path. Remap those to the Open Data host.
+      if (
+        /(^|\.)europarl\.europa\.eu$/i.test(parsed.hostname) &&
+        !/^data\.europarl\.europa\.eu$/i.test(parsed.hostname) &&
+        /\/distribution\/doc\//i.test(parsed.pathname)
+      ) {
+        return `${EP_OPEN_DATA_HOST}${parsed.pathname}${parsed.search}`;
+      }
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  const path = raw.replace(/^\//, "");
+  if (!path.toLowerCase().startsWith("distribution/")) {
+    // Unknown relative shape — do not invent www.europarl / doceo guesses.
+    return null;
+  }
+  return `${EP_OPEN_DATA_HOST}/${path}`;
+}
+
+export function extractEpPdfUrl(row: EpOpenDataRow): string | null {
+  const expressions = row.is_realized_by ?? [];
+  const preferred = [
+    ...expressions.filter((e) => typeof e.language === "string" && NL_LANG_URI.test(e.language)),
+    ...expressions.filter((e) => typeof e.language === "string" && EN_LANG_URI.test(e.language)),
+    ...expressions,
+  ];
+
+  for (const expr of preferred) {
+    for (const body of expr.is_embodied_by ?? []) {
+      const path = body.is_exemplified_by;
+      if (typeof path !== "string" || !path.toLowerCase().endsWith(".pdf")) continue;
+      const resolved = resolveEpDistributionUrl(path);
+      if (resolved) return resolved;
+    }
+  }
+
+  // Do not invent doceo / www.europarl PDF URLs — those often return HTML 202
+  // pages and blank the PDF iframe. Prefer a missing pdfUrl over a bad one.
+  return null;
+}
+
+export interface EpResolvedTitles {
+  title: string;
+  titleNl: string | null;
+  titleEn: string | null;
+}
+
+/** Resolve display titles from a detail row — NL preferred, never reference-only codes. */
+export function epTitlesFromRow(row: EpOpenDataRow): EpResolvedTitles {
+  const titleNl =
+    pickMultilingualText(row.title_dcterms, ["nl", "NL"]) ??
+    pickMultilingualText(row.title, ["nl", "NL"]) ??
+    pickMultilingualText(
+      row.is_realized_by?.find(
+        (e) => typeof e.language === "string" && NL_LANG_URI.test(e.language),
+      )?.title,
+      ["nl", "NL"],
+    );
+
+  const titleEn =
+    pickMultilingualText(row.title_dcterms, ["en", "EN"]) ??
+    pickMultilingualText(row.title, ["en", "EN"]) ??
+    pickMultilingualText(
+      row.is_realized_by?.find(
+        (e) => typeof e.language === "string" && EN_LANG_URI.test(e.language),
+      )?.title,
+      ["en", "EN"],
+    ) ??
+    pickMultilingualText(row.is_realized_by?.[0]?.title, ["en", "EN"]);
+
+  const primary = titleNl ?? titleEn;
+
+  if (primary && !isEpReferenceTitle(primary)) {
+    return {
+      title: primary,
+      titleNl,
+      titleEn: titleEn && titleEn !== primary ? titleEn : titleEn,
+    };
+  }
+
+  const labelFallback =
+    typeof row.label === "string" && !isEpReferenceTitle(row.label)
+      ? row.label.trim()
+      : null;
+
+  if (labelFallback) {
+    return { title: labelFallback, titleNl: titleNl ?? null, titleEn: titleEn ?? null };
+  }
+
+  const identifier = row.identifier ?? row.id ?? "EP-document";
+  const docTypeLabel = mapEpWorkTypeToHumanLabel(row.work_type);
+  return {
+    title: docTypeLabel ? `${docTypeLabel} (${identifier})` : identifier,
+    titleNl: titleNl,
+    titleEn: titleEn,
+  };
+}
+
+function mapEpWorkTypeToHumanLabel(workType: string | undefined): string | null {
+  const code = workType?.split("/").pop()?.toUpperCase() ?? "";
+  if (code.includes("REPORT")) return "EP-verslag";
+  if (code.includes("OPINION")) return "EP-advies";
+  if (code.includes("AMENDMENT")) return "EP-amendementen";
+  if (code.includes("RESOLUTION") || code.includes("LEGISLATIVE")) return "EP-resolutie";
+  if (code.includes("VOTE") || code.includes("ROLL")) return "EP-stemming";
+  return null;
+}
+
+/** Legacy list-row title helper — kept for backwards compatibility in tests. */
+export function epTitleFromRow(row: EpOpenDataRow): string {
+  return epTitlesFromRow(row).title;
+}
+
+export async function fetchEpDocumentDetail(
+  identifier: string,
+): Promise<EpOpenDataRow | null> {
+  if (!identifier.trim()) return null;
+  // Prefer public register identifiers (CONT-PR-784237), not doceo labels (PR-PE784.237).
+  const candidates = [
+    identifier.replace(/^eli\/dl\/doc\//i, ""),
+    identifier,
+  ];
+  for (const candidate of candidates) {
+    try {
+      const url = `${EP_OPEN_DATA_BASE}/documents/${encodeURIComponent(candidate)}`;
+      const response = await fetch(url, {
+        headers: { Accept: "application/ld+json" },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) continue;
+      const payload = (await response.json()) as EpOpenDataResponse;
+      const row = payload.data?.[0] ?? null;
+      if (row) return row;
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+/** Related EP work identifiers from adopts / amendment-of links (no invented refs). */
+export function extractRelatedEpIdentifiers(row: EpOpenDataRow): string[] {
+  const ids = new Set<string>();
+  const push = (value: unknown) => {
+    if (typeof value !== "string" || !value.trim()) return;
+    const bare = value.replace(/^eli\/dl\/doc\//i, "").trim();
+    if (bare) ids.add(bare);
+  };
+  const adopts = row.adopts;
+  if (Array.isArray(adopts)) {
+    for (const entry of adopts) push(entry);
+  }
+  push(row.foresees_change_of);
+  push(row.is_about);
+  return [...ids];
+}
+
+/**
+ * Map EP process_type code (COD, INI, CNS, APP, BUD, DEC, DEA, NLE, …)
+ * onto our ProcedureType. Defaults stay conservative.
+ */
+export function mapEpProcessTypeToProcedureType(
+  processType: string | null | undefined,
+  procedureId?: string | null,
+):
+  | "ordinary_legislative_procedure"
+  | "consultation_procedure"
+  | "consent_procedure"
+  | "non_legislative_procedure"
+  | "budgetary_procedure"
+  | "delegated_act"
+  | "implementing_act" {
+  const fromId = procedureId?.match(/\(([A-Z]+)\)\s*$/i)?.[1]?.toUpperCase();
+  const code = (
+    processType?.replace(/.*\//, "").replace(/[()]/g, "") ||
+    fromId ||
+    ""
+  ).toUpperCase();
+
+  switch (code) {
+    case "COD":
+      return "ordinary_legislative_procedure";
+    case "CNS":
+    case "SYN":
+      return "consultation_procedure";
+    case "APP":
+    case "AVC":
+    case "ASS":
+      return "consent_procedure";
+    case "INI":
+    case "INL":
+    case "NLE":
+    case "ACI":
+    case "RPS":
+    case "RSO":
+      return "non_legislative_procedure";
+    case "BUD":
+    case "DEC":
+    case "GBD":
+      return "budgetary_procedure";
+    case "DEA":
+      return "delegated_act";
+    case "IMP":
+    case "NLE_IMP":
+      return "implementing_act";
+    default:
+      return "ordinary_legislative_procedure";
+  }
+}
+
+export async function enrichEpOpenDataRow(
+  row: EpOpenDataRow,
+  options?: { forceDetail?: boolean },
+): Promise<EpOpenDataRow> {
+  const identifier = row.identifier ?? row.id;
+  if (!identifier) return row;
+
+  const hasProcess = typeof row.process_id === "string" && row.process_id.trim().length > 0;
+  const listTitle = epTitlesFromRow(row).title;
+  const titleLooksComplete =
+    !isEpReferenceTitle(listTitle) && !isEpReferenceTitle(row.label);
+
+  // Always pull detail when process_id is missing — list rows omit procedure
+  // metadata and related-work links (adopts / foresees_change_of).
+  if (!options?.forceDetail && hasProcess && titleLooksComplete) {
+    return row;
+  }
+
+  const detail = await fetchEpDocumentDetail(String(identifier));
+  if (!detail) return row;
+
+  return {
+    ...row,
+    ...detail,
+    identifier: row.identifier ?? detail.identifier ?? identifier,
+    label: detail.label ?? row.label,
+    process_id: detail.process_id ?? row.process_id,
+    process_type: detail.process_type ?? row.process_type,
+  };
+}
+
+export async function enrichEpOpenDataRows(
+  rows: EpOpenDataRow[],
+  concurrency = 6,
+): Promise<EpOpenDataRow[]> {
+  const enriched: EpOpenDataRow[] = [];
+  for (let i = 0; i < rows.length; i += concurrency) {
+    const batch = rows.slice(i, i + concurrency);
+    enriched.push(...(await Promise.all(batch.map((row) => enrichEpOpenDataRow(row)))));
+  }
+  return enriched;
+}
+
+/**
+ * Human-facing EP document page on the Open Data portal (SPA; works in browser).
+ * Prefer this over invented doceo HTML URLs — doceo often 202s for API identifiers
+ * and was previously built from display labels like `T10-0177/2025` (broken).
+ */
+export function epDocumentUrl(identifier: string): string {
+  const id = identifier.trim().replace(/^eli\/dl\/doc\//i, "");
+  return `${EP_OPEN_DATA_HOST}/en/dossiers/document/${encodeURIComponent(id)}`;
+}
+
+export function epProcedureUrl(label: string, processType?: string | null): string {
+  let ref = label.trim();
+  if (!ref.includes("(")) {
+    const code =
+      processType?.replace(/.*\//, "").replace(/[()]/g, "").toUpperCase() || "COD";
+    // EP procedures API uses hyphens in process_id (2025-2237); OEIL wants slashes.
+    const withSlash = ref.replace(/^(\d{4})-(\d+)/, "$1/$2");
+    ref = `${withSlash}(${code})`;
+  }
+  return `https://oeil.secure.europarl.europa.eu/oeil/en/procedure-file?reference=${encodeURIComponent(ref)}`;
+}
+
+/** Prefer OEIL when a procedure id is known; otherwise the Open Data document page. */
+export function epSourceUrlForDocument(options: {
+  identifier: string;
+  procedureId?: string | null;
+}): string {
+  const procedureId = options.procedureId?.trim();
+  if (procedureId) return epProcedureUrl(procedureId);
+  return epDocumentUrl(options.identifier);
+}
+
+/** True when a stored EP URL uses the known-broken www.europarl/distribution host. */
+export function isBrokenEpDistributionUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      /(^|\.)europarl\.europa\.eu$/i.test(parsed.hostname) &&
+      !/^data\.europarl\.europa\.eu$/i.test(parsed.hostname) &&
+      /\/distribution\/doc\//i.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** True when a stored source URL is an invented doceo link (often 202/404). */
+export function isBrokenEpDoceoUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      /(^|\.)europarl\.europa\.eu$/i.test(parsed.hostname) &&
+      /\/doceo\/document\//i.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** True when a stored OEIL URL uses the retired ficheprocedure.do popup. */
+export function isBrokenEpOeilPopupUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      /oeil\.secure\.europarl\.europa\.eu$/i.test(parsed.hostname) &&
+      /ficheprocedure\.do$/i.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fix stored EP source URLs on read (like TK remap) so existing catalog rows
+ * work without a full re-sync.
+ */
+export function resolveEpSourceUrl(input: {
+  sourceUrl: string;
+  externalId: string;
+  procedureId?: string | null;
+  metadata?: Record<string, unknown> | null;
+}): string {
+  const metadata = input.metadata ?? {};
+  const procedureId =
+    input.procedureId?.trim() ||
+    (typeof metadata.epProcedureId === "string" ? metadata.epProcedureId.trim() : null) ||
+    null;
+
+  if (isBrokenEpDistributionUrl(input.sourceUrl)) {
+    const remapped = resolveEpDistributionUrl(input.sourceUrl);
+    if (remapped) return remapped;
+  }
+
+  if (isBrokenEpOeilPopupUrl(input.sourceUrl)) {
+    try {
+      const ref = new URL(input.sourceUrl).searchParams.get("reference");
+      if (ref) return epProcedureUrl(ref);
+    } catch {
+      /* fall through */
+    }
+    if (procedureId) return epProcedureUrl(procedureId);
+  }
+
+  if (isBrokenEpDoceoUrl(input.sourceUrl)) {
+    return epSourceUrlForDocument({
+      identifier: input.externalId,
+      procedureId,
+    });
+  }
+
+  return input.sourceUrl;
+}
+
+/**
+ * Fix stored EP pdfUrl values that were built on www.europarl.europa.eu.
+ * Returns null when the URL is an invented doceo PDF (not a real file).
+ */
+export function resolveEpPdfUrl(
+  pdfUrl: string | null | undefined,
+): string | null {
+  if (!pdfUrl || typeof pdfUrl !== "string") return null;
+  const trimmed = pdfUrl.trim();
+  if (!trimmed) return null;
+
+  if (isBrokenEpDoceoUrl(trimmed) && trimmed.toLowerCase().endsWith(".pdf")) {
+    return null;
+  }
+
+  if (isBrokenEpDistributionUrl(trimmed) || /\/distribution\/doc\//i.test(trimmed)) {
+    return resolveEpDistributionUrl(trimmed);
+  }
+
+  return trimmed;
+}
+
+export function mapEpWorkTypeToDocumentType(workType: string | undefined): string {
+  const code = workType?.split("/").pop()?.toUpperCase() ?? "";
+  if (code.includes("DRAFT") && code.includes("REPORT")) return "draft_report";
+  if (code.includes("REPORT")) return "committee_report";
+  if (code.includes("OPINION")) return "opinion";
+  if (code.includes("AMENDMENT")) return "amendment";
+  if (code.includes("RESOLUTION") || code.includes("LEGISLATIVE")) {
+    return "legislative_resolution";
+  }
+  if (code.includes("VOTE") || code.includes("ROLL")) return "roll_call_vote";
+  return "draft_report";
+}

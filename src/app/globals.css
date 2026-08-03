@@ -1,26 +1,346 @@
 @import "tailwindcss";
 
+/* ==========================================================================
+   Future Up brand design tokens
+   Centralized here so every component (shadcn/ui primitives + app screens)
+   picks up the brand automatically. See README/summary for rationale.
+   ========================================================================== */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* ---- Future Up primary brand colors (official RGB) ---- */
+  --fu-purple: #3b178f;
+  --fu-lilac: #d5aefb;
+  --fu-dark-green: #32523e;
+  --fu-green: #14ff85;
+  --fu-dark-red: #901807;
+  --fu-orange: #ff5805;
+  --fu-grey: #f2f2f2;
+  --fu-black: #000000;
+  --fu-white: #ffffff;
+
+  /* ---- Purple scale ---- */
+  --fu-purple-100: #996fef;
+  --fu-purple-200: #7c47e9;
+  --fu-purple-300: #5e21e1;
+  --fu-purple-400: #4c1bb9;
+  --fu-purple-500: #3b178f;
+  --fu-purple-600: #311472;
+  --fu-purple-700: #261155;
+
+  /* ---- Lilac scale ---- */
+  --fu-lilac-100: #f6eaff;
+  --fu-lilac-200: #efdbfe;
+  --fu-lilac-300: #e7cbfe;
+  --fu-lilac-400: #debdfc;
+  --fu-lilac-500: #d5aefb;
+  --fu-lilac-600: #be84f7;
+  --fu-lilac-700: #a65bf3;
+
+  /* ---- Dark green scale ---- */
+  --fu-dark-green-100: #7bd998;
+  --fu-dark-green-200: #63ab80;
+  --fu-dark-green-300: #518f69;
+  --fu-dark-green-400: #427054;
+  --fu-dark-green-500: #32523e;
+  --fu-dark-green-600: #294230;
+  --fu-dark-green-700: #1f3224;
+
+  /* ---- Bright green scale ---- */
+  --fu-green-100: #d4ffed;
+  --fu-green-200: #adffdb;
+  --fu-green-300: #87ffc8;
+  --fu-green-400: #61ffb3;
+  --fu-green-500: #3aff9d;
+  --fu-green-600: #14ff85;
+  --fu-green-700: #03e26d;
+
+  /* ---- Orange scale ---- */
+  --fu-orange-100: #ffd4bd;
+  --fu-orange-200: #ffb58f;
+  --fu-orange-300: #ff9761;
+  --fu-orange-400: #ff7733;
+  --fu-orange-500: #ff5805;
+  --fu-orange-600: #d34703;
+  --fu-orange-700: #a43704;
+
+  /* ---- Dark red scale ---- */
+  --fu-dark-red-100: #fc6c53;
+  --fu-dark-red-200: #fa4527;
+  --fu-dark-red-300: #eb2708;
+  --fu-dark-red-400: #bd1f08;
+  --fu-dark-red-500: #901807;
+  --fu-dark-red-600: #701409;
+  --fu-dark-red-700: #530f0a;
+
+  /* ---- App-level semantic tokens (consumed by shadcn/ui + layout chrome) ---- */
+  --background: var(--fu-grey);
+  --foreground: var(--fu-black);
+  --card: var(--fu-white);
+  --primary: var(--fu-purple);
+  --primary-foreground: var(--fu-white);
+  --navy: var(--fu-purple);
+  --border: #e4e4e4;
+  --muted: #737373;
+  --ring: var(--fu-purple-300);
+
+  /* ---- Typography ----
+     Jokker (Displaay Foundry) is the Future Up display face, but no Jokker
+     font files were found anywhere in this repository (checked woff/woff2/
+     ttf/otf assets and public/). Per instructions we do not download or
+     invent font files, so headings temporarily fall back to Inter. If Jokker
+     files are added later under e.g. src/app/fonts/, wire them up via
+     next/font/local and prepend them to --font-display below. */
+  --font-display: var(--font-inter), Arial, sans-serif;
+  --font-body: var(--font-inter), Arial, sans-serif;
 }
 
 @theme inline {
+  /* ---- shadcn/ui + layout semantic tokens ---- */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-card: var(--card);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-navy: var(--navy);
+  --color-border: var(--border);
+  --color-muted: var(--muted);
+  --color-ring: var(--ring);
+  --font-sans: var(--font-body);
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+  --radius-xl: 0.625rem;
+  --radius-2xl: 0.875rem;
+
+  /* ---- Future Up brand utilities: bg-fu-*, text-fu-*, border-fu-*, etc. ---- */
+  --color-fu-purple: var(--fu-purple);
+  --color-fu-purple-100: var(--fu-purple-100);
+  --color-fu-purple-200: var(--fu-purple-200);
+  --color-fu-purple-300: var(--fu-purple-300);
+  --color-fu-purple-400: var(--fu-purple-400);
+  --color-fu-purple-500: var(--fu-purple-500);
+  --color-fu-purple-600: var(--fu-purple-600);
+  --color-fu-purple-700: var(--fu-purple-700);
+
+  --color-fu-lilac: var(--fu-lilac);
+  --color-fu-lilac-100: var(--fu-lilac-100);
+  --color-fu-lilac-200: var(--fu-lilac-200);
+  --color-fu-lilac-300: var(--fu-lilac-300);
+  --color-fu-lilac-400: var(--fu-lilac-400);
+  --color-fu-lilac-500: var(--fu-lilac-500);
+  --color-fu-lilac-600: var(--fu-lilac-600);
+  --color-fu-lilac-700: var(--fu-lilac-700);
+
+  --color-fu-dark-green: var(--fu-dark-green);
+  --color-fu-dark-green-100: var(--fu-dark-green-100);
+  --color-fu-dark-green-200: var(--fu-dark-green-200);
+  --color-fu-dark-green-300: var(--fu-dark-green-300);
+  --color-fu-dark-green-400: var(--fu-dark-green-400);
+  --color-fu-dark-green-500: var(--fu-dark-green-500);
+  --color-fu-dark-green-600: var(--fu-dark-green-600);
+  --color-fu-dark-green-700: var(--fu-dark-green-700);
+
+  --color-fu-green: var(--fu-green);
+  --color-fu-green-100: var(--fu-green-100);
+  --color-fu-green-200: var(--fu-green-200);
+  --color-fu-green-300: var(--fu-green-300);
+  --color-fu-green-400: var(--fu-green-400);
+  --color-fu-green-500: var(--fu-green-500);
+  --color-fu-green-600: var(--fu-green-600);
+  --color-fu-green-700: var(--fu-green-700);
+
+  --color-fu-orange: var(--fu-orange);
+  --color-fu-orange-100: var(--fu-orange-100);
+  --color-fu-orange-200: var(--fu-orange-200);
+  --color-fu-orange-300: var(--fu-orange-300);
+  --color-fu-orange-400: var(--fu-orange-400);
+  --color-fu-orange-500: var(--fu-orange-500);
+  --color-fu-orange-600: var(--fu-orange-600);
+  --color-fu-orange-700: var(--fu-orange-700);
+
+  --color-fu-dark-red: var(--fu-dark-red);
+  --color-fu-dark-red-100: var(--fu-dark-red-100);
+  --color-fu-dark-red-200: var(--fu-dark-red-200);
+  --color-fu-dark-red-300: var(--fu-dark-red-300);
+  --color-fu-dark-red-400: var(--fu-dark-red-400);
+  --color-fu-dark-red-500: var(--fu-dark-red-500);
+  --color-fu-dark-red-600: var(--fu-dark-red-600);
+  --color-fu-dark-red-700: var(--fu-dark-red-700);
+
+  --color-fu-grey: var(--fu-grey);
+  --color-fu-black: var(--fu-black);
+  --color-fu-white: var(--fu-white);
+
+  /* ---- Semantic aliases (adapted from the Future Up brand spec) ---- */
+  --color-surface: var(--fu-grey);
+  --color-text: var(--fu-black);
+  --color-text-inverse: var(--fu-white);
+  --color-brand-primary: var(--fu-purple);
+  --color-brand-secondary: var(--fu-green);
+  --color-brand-accent: var(--fu-orange);
+  --color-surface-purple: var(--fu-purple);
+  --color-surface-lilac: var(--fu-lilac);
+  --color-surface-green: var(--fu-green);
+  --color-surface-dark-green: var(--fu-dark-green);
+  --color-surface-orange: var(--fu-orange);
+  --color-surface-dark-red: var(--fu-dark-red);
+  --color-success: var(--fu-dark-green);
+  --color-warning: var(--fu-orange);
+  --color-danger: var(--fu-dark-red);
+
+  /*
+   * ------------------------------------------------------------------------
+   * Centralized re-theme of Tailwind's default palette.
+   *
+   * This app's components (buttons, badges, banners, focus rings, links,
+   * form states, etc.) consistently use Tailwind's default blue / emerald /
+   * amber / red / slate utilities to express brand / success / warning /
+   * error / neutral meaning. Rather than hand-editing dozens of components,
+   * we remap those palettes to Future Up equivalents at the token level so
+   * every existing "bg-blue-700", "text-emerald-800", "border-amber-200",
+   * etc. automatically renders in brand colors, with meaning and contrast
+   * preserved. This is the single source of truth for that mapping.
+   * ------------------------------------------------------------------------
+   */
+
+  /* blue (brand / interactive / links / focus) -> purple + lilac */
+  --color-blue-50: var(--fu-lilac-100);
+  --color-blue-100: var(--fu-lilac-200);
+  --color-blue-200: var(--fu-lilac-300);
+  --color-blue-300: var(--fu-lilac-400);
+  --color-blue-400: var(--fu-lilac-500);
+  --color-blue-500: var(--fu-purple-100);
+  --color-blue-600: var(--fu-purple-300);
+  --color-blue-700: var(--fu-purple-500);
+  --color-blue-800: var(--fu-purple-600);
+  --color-blue-900: var(--fu-purple-700);
+  --color-blue-950: var(--fu-purple-700);
+
+  /* emerald (success / live / positive) -> bright green + dark green */
+  --color-emerald-50: var(--fu-green-100);
+  --color-emerald-100: var(--fu-green-200);
+  --color-emerald-200: var(--fu-green-300);
+  --color-emerald-300: var(--fu-green-400);
+  --color-emerald-400: var(--fu-green-500);
+  --color-emerald-500: var(--fu-green-600);
+  --color-emerald-600: var(--fu-green-700);
+  --color-emerald-700: var(--fu-dark-green-400);
+  --color-emerald-800: var(--fu-dark-green-500);
+  --color-emerald-900: var(--fu-dark-green-600);
+  --color-emerald-950: var(--fu-dark-green-700);
+
+  /* amber (warning / demo) -> orange, with dark-red for readable text */
+  --color-amber-50: var(--fu-orange-100);
+  --color-amber-100: var(--fu-orange-100);
+  --color-amber-200: var(--fu-orange-200);
+  --color-amber-300: var(--fu-orange-300);
+  --color-amber-400: var(--fu-orange-400);
+  --color-amber-500: var(--fu-orange-500);
+  --color-amber-600: var(--fu-orange-600);
+  --color-amber-700: var(--fu-orange-700);
+  --color-amber-800: var(--fu-dark-red-600);
+  --color-amber-900: var(--fu-dark-red-700);
+  --color-amber-950: var(--fu-dark-red-700);
+
+  /* red (destructive / error) -> dark red */
+  --color-red-50: #fdedea;
+  --color-red-100: #fbd9d2;
+  --color-red-200: var(--fu-dark-red-100);
+  --color-red-300: var(--fu-dark-red-200);
+  --color-red-400: var(--fu-dark-red-300);
+  --color-red-500: var(--fu-dark-red-400);
+  --color-red-600: var(--fu-dark-red-500);
+  --color-red-700: var(--fu-dark-red-600);
+  --color-red-800: var(--fu-dark-red-700);
+  --color-red-900: var(--fu-dark-red-700);
+  --color-red-950: #3d0b07;
+
+  /* slate (neutral text / borders / surfaces) -> true editorial grey,
+     removes the default cool blue-grey cast so the UI doesn't read as a
+     generic SaaS dashboard. Values echo --fu-grey / --fu-black. */
+  --color-slate-50: #f7f7f7;
+  --color-slate-100: var(--fu-grey);
+  --color-slate-200: #e4e4e4;
+  --color-slate-300: #d1d1d1;
+  --color-slate-400: #a3a3a3;
+  --color-slate-500: #737373;
+  --color-slate-600: #525252;
+  --color-slate-700: #3d3d3d;
+  --color-slate-800: #262626;
+  --color-slate-900: #171717;
+  --color-slate-950: #0a0a0a;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  /* Future Up headings: regular-weight display type, compact line-height,
+     no letter-spacing. Components that set an explicit font-weight utility
+     (e.g. font-semibold on compact dashboard titles) still win via Tailwind's
+     utilities layer, so dense chrome keeps its current weight/scale — only
+     the typeface + line-height shift app-wide. */
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 400;
+    line-height: 1.05;
+    letter-spacing: 0;
   }
+}
+
+/* Reusable editorial heading utilities per the Future Up type scale. */
+.hero-heading {
+  font-family: var(--font-display);
+  font-size: clamp(3rem, 7vw, 5rem);
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.section-heading {
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 4vw, 3.5rem);
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: 0;
+}
+
+* {
+  border-color: var(--border);
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-body), "Segoe UI", sans-serif;
+  font-size: 14px;
+}
+
+mark {
+  background-color: var(--fu-orange-100);
+  color: inherit;
+  padding: 0 0.1em;
+  border-radius: 0.15rem;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d1d1d1;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
