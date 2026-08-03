@@ -404,7 +404,7 @@ export default function AdminSourcesPage() {
           Archiefpipeline:{" "}
           <strong>{archivePipelineEnabled ? "aan" : "uit"}</strong>
           {" · "}
-          Cron: elke 6 uur incrementele sync (TK + alle NL-bronnen) + extract-batch.
+          Cron: dagelijks incrementele sync (05:00 UTC) + extract-batch.
           {" · "}
           Historische backfill (2 jaar):{" "}
           <code className="rounded bg-slate-100 px-1">scripts/run-2year-backfill.mts</code>
