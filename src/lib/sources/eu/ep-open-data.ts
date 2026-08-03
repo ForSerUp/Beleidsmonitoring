@@ -12,8 +12,8 @@ import {
   epSourceUrlForDocument,
   epTitlesFromRow,
   extractComNumberFromEpRow,
+  extractEpAttachmentUrls,
   extractEpCommittee,
-  extractEpPdfUrl,
   extractEpRapporteur,
   extractProcedureIdFromEpRow,
   fetchEpOpenData,
@@ -46,8 +46,16 @@ function normalizeEpDocument(
   const comNumber = extractComNumberFromEpRow(row);
   const committeeCode = extractEpCommittee(row);
   const rapporteur = extractEpRapporteur(row);
-  const pdfUrl = extractEpPdfUrl(row);
+  const { pdfUrl, docxUrl, htmlUrl } = extractEpAttachmentUrls(row);
   const publicLabel = typeof row.label === "string" ? row.label : identifier;
+  // Prefer DOCX for Mammoth HTML preview (NL parity), then native HTML, then PDF.
+  const contentType = docxUrl
+    ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    : htmlUrl
+      ? "text/html"
+      : pdfUrl
+        ? "application/pdf"
+        : null;
 
   return {
     id: `ep-od-${identifier.replace(/[^a-zA-Z0-9-]/g, "-")}`,
@@ -65,10 +73,11 @@ function normalizeEpDocument(
     bodyText: [title, titleNl, titleEn, row.work_type, endpoint, procedureId, comNumber]
       .filter(Boolean)
       .join(". "),
-    sourceUrl: epSourceUrlForDocument({
-      identifier,
-      procedureId,
-    }),
+    sourceUrl: htmlUrl
+      ?? epSourceUrlForDocument({
+        identifier,
+        procedureId,
+      }),
     topics: [],
     politicalParty: null,
     politician: null,
@@ -81,7 +90,10 @@ function normalizeEpDocument(
       epNumber: row.epNumber ?? null,
       liveSource: true,
       accessMethod: "ep_open_data",
-      ...(pdfUrl ? { pdfUrl, contentType: "application/pdf" } : {}),
+      ...(pdfUrl ? { pdfUrl } : {}),
+      ...(docxUrl ? { docxUrl } : {}),
+      ...(htmlUrl ? { htmlUrl } : {}),
+      ...(contentType ? { contentType } : {}),
       ...(procedureId ? { epProcedureId: procedureId } : {}),
       ...(comNumber ? { comNumber } : {}),
     },

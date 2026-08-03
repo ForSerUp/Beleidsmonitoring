@@ -4,7 +4,7 @@ export const EP_OPEN_DATA_BASE = "https://data.europarl.europa.eu/api/v2";
 export const EP_OPEN_DATA_HOST = "https://data.europarl.europa.eu";
 
 /** Bump when EP Open Data normalization changes — clears stale browser cache. */
-export const EP_OPEN_DATA_ADAPTER_VERSION = 4;
+export const EP_OPEN_DATA_ADAPTER_VERSION = 5;
 
 export interface EpOpenDataRow {
   id?: string;
@@ -259,26 +259,98 @@ export function resolveEpDistributionUrl(pathOrUrl: string): string | null {
   return `${EP_OPEN_DATA_HOST}/${path}`;
 }
 
-export function extractEpPdfUrl(row: EpOpenDataRow): string | null {
-  const expressions = row.is_realized_by ?? [];
-  const preferred = [
-    ...expressions.filter((e) => typeof e.language === "string" && NL_LANG_URI.test(e.language)),
-    ...expressions.filter((e) => typeof e.language === "string" && EN_LANG_URI.test(e.language)),
-    ...expressions,
-  ];
+/**
+ * EP Open Data serves reliable files under `distribution/doc/…`.
+ * Older `distribution/reds_*` paths currently 500 on data.europarl — skip them.
+ */
+export function isReliableEpDistributionPath(pathOrUrl: string): boolean {
+  const raw = pathOrUrl.trim();
+  if (!raw) return false;
+  try {
+    const pathname = /^https?:\/\//i.test(raw)
+      ? new URL(raw).pathname
+      : `/${raw.replace(/^\//, "")}`;
+    if (/\/distribution\/doc\//i.test(pathname)) return true;
+    if (/\/distribution\/reds_/i.test(pathname)) return false;
+    // Unknown distribution shapes — only accept absolute data.europarl URLs.
+    return (
+      /^https?:\/\//i.test(raw) &&
+      /^data\.europarl\.europa\.eu$/i.test(new URL(raw).hostname)
+    );
+  } catch {
+    return false;
+  }
+}
 
-  for (const expr of preferred) {
+export interface EpAttachmentUrls {
+  pdfUrl: string | null;
+  docxUrl: string | null;
+  htmlUrl: string | null;
+}
+
+function languageRank(language: string | undefined): number {
+  if (!language) return 50;
+  if (NL_LANG_URI.test(language)) return 0;
+  if (EN_LANG_URI.test(language)) return 1;
+  return 25;
+}
+
+function extensionOf(path: string): string {
+  const clean = path.split("?")[0] ?? path;
+  const match = clean.toLowerCase().match(/\.([a-z0-9]+)$/);
+  return match?.[1] ?? "";
+}
+
+/**
+ * Prefer NL/EN files under `distribution/doc/` (PDF / DOCX / HTML).
+ * Never invent doceo URLs — those often 202 and blank the iframe.
+ */
+export function extractEpAttachmentUrls(row: EpOpenDataRow): EpAttachmentUrls {
+  type Candidate = { url: string; ext: string; langRank: number; path: string };
+  const candidates: Candidate[] = [];
+
+  for (const expr of row.is_realized_by ?? []) {
+    const langRank = languageRank(
+      typeof expr.language === "string" ? expr.language : undefined,
+    );
     for (const body of expr.is_embodied_by ?? []) {
       const path = body.is_exemplified_by;
-      if (typeof path !== "string" || !path.toLowerCase().endsWith(".pdf")) continue;
+      if (typeof path !== "string" || !path.trim()) continue;
+      if (!isReliableEpDistributionPath(path)) continue;
+      const ext = extensionOf(path);
+      if (ext !== "pdf" && ext !== "docx" && ext !== "doc" && ext !== "html") {
+        continue;
+      }
       const resolved = resolveEpDistributionUrl(path);
-      if (resolved) return resolved;
+      if (!resolved || !isReliableEpDistributionPath(resolved)) continue;
+      candidates.push({ url: resolved, ext, langRank, path });
     }
   }
 
-  // Do not invent doceo / www.europarl PDF URLs — those often return HTML 202
-  // pages and blank the PDF iframe. Prefer a missing pdfUrl over a bad one.
-  return null;
+  const pick = (exts: string[]): string | null => {
+    const matches = candidates
+      .filter((c) => exts.includes(c.ext))
+      .sort((a, b) => a.langRank - b.langRank || a.path.length - b.path.length);
+    return matches[0]?.url ?? null;
+  };
+
+  return {
+    pdfUrl: pick(["pdf"]),
+    docxUrl: pick(["docx", "doc"]),
+    htmlUrl: pick(["html"]),
+  };
+}
+
+export function extractEpPdfUrl(row: EpOpenDataRow): string | null {
+  return extractEpAttachmentUrls(row).pdfUrl;
+}
+
+export function extractEpDocxUrl(row: EpOpenDataRow): string | null {
+  return extractEpAttachmentUrls(row).docxUrl;
+}
+
+export function extractEpHtmlUrl(row: EpOpenDataRow): string | null {
+  return extractEpAttachmentUrls(row).htmlUrl;
 }
 
 export interface EpResolvedTitles {
@@ -461,10 +533,19 @@ export async function enrichEpOpenDataRow(
   const listTitle = epTitlesFromRow(row).title;
   const titleLooksComplete =
     !isEpReferenceTitle(listTitle) && !isEpReferenceTitle(row.label);
+  const attachments = extractEpAttachmentUrls(row);
+  const hasReliableAttachment = Boolean(
+    attachments.pdfUrl || attachments.docxUrl || attachments.htmlUrl,
+  );
 
-  // Always pull detail when process_id is missing — list rows omit procedure
-  // metadata and related-work links (adopts / foresees_change_of).
-  if (!options?.forceDetail && hasProcess && titleLooksComplete) {
+  // Always pull detail when process/title/attachments are incomplete — list
+  // rows omit procedure metadata and `distribution/doc` file manifests.
+  if (
+    !options?.forceDetail &&
+    hasProcess &&
+    titleLooksComplete &&
+    hasReliableAttachment
+  ) {
     return row;
   }
 
@@ -478,6 +559,7 @@ export async function enrichEpOpenDataRow(
     label: detail.label ?? row.label,
     process_id: detail.process_id ?? row.process_id,
     process_type: detail.process_type ?? row.process_type,
+    is_realized_by: detail.is_realized_by ?? row.is_realized_by,
   };
 }
 
@@ -607,25 +689,37 @@ export function resolveEpSourceUrl(input: {
 }
 
 /**
- * Fix stored EP pdfUrl values that were built on www.europarl.europa.eu.
- * Returns null when the URL is an invented doceo PDF (not a real file).
+ * Fix stored EP attachment URLs on read.
+ * - Remap www.europarl/distribution → data.europarl
+ * - Drop invented doceo PDFs and broken reds_* distribution paths
  */
-export function resolveEpPdfUrl(
-  pdfUrl: string | null | undefined,
+export function resolveEpAttachmentUrl(
+  url: string | null | undefined,
 ): string | null {
-  if (!pdfUrl || typeof pdfUrl !== "string") return null;
-  const trimmed = pdfUrl.trim();
+  if (!url || typeof url !== "string") return null;
+  const trimmed = url.trim();
   if (!trimmed) return null;
 
-  if (isBrokenEpDoceoUrl(trimmed) && trimmed.toLowerCase().endsWith(".pdf")) {
+  if (isBrokenEpDoceoUrl(trimmed)) return null;
+
+  if (isBrokenEpDistributionUrl(trimmed) || /\/distribution\//i.test(trimmed)) {
+    const remapped = resolveEpDistributionUrl(trimmed);
+    if (!remapped || !isReliableEpDistributionPath(remapped)) return null;
+    return remapped;
+  }
+
+  if (!isReliableEpDistributionPath(trimmed) && /\/distribution\/reds_/i.test(trimmed)) {
     return null;
   }
 
-  if (isBrokenEpDistributionUrl(trimmed) || /\/distribution\/doc\//i.test(trimmed)) {
-    return resolveEpDistributionUrl(trimmed);
-  }
-
   return trimmed;
+}
+
+/** Remap/drop stored EP pdfUrl values (alias of resolveEpAttachmentUrl). */
+export function resolveEpPdfUrl(
+  pdfUrl: string | null | undefined,
+): string | null {
+  return resolveEpAttachmentUrl(pdfUrl);
 }
 
 export function mapEpWorkTypeToDocumentType(workType: string | undefined): string {

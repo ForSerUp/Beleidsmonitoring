@@ -55,6 +55,7 @@ function normalizeProcedure(row: EpOpenDataRow): Document {
       liveSource: true,
       accessMethod: "ep_open_data_procedures",
       metadataOnly: true,
+      htmlUrl: epProcedureUrl(procedureId),
     },
     createdAt: publishedAt,
     monitoringArea: "EU",

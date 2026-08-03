@@ -17,7 +17,7 @@ import {
   extractComNumberFromEpRow,
   extractComNumberFromText,
   extractEpCommittee,
-  extractEpPdfUrl,
+  extractEpAttachmentUrls,
   extractEpRapporteur,
   extractProcedureIdFromEpRow,
   extractProcedureIdFromText,
@@ -314,8 +314,15 @@ function normalizeEpRowToDocument(row: EpOpenDataRow): Document {
   const comNumber = extractComNumberFromEpRow(row);
   const committeeCode = extractEpCommittee(row);
   const rapporteur = extractEpRapporteur(row);
-  const pdfUrl = extractEpPdfUrl(row);
+  const { pdfUrl, docxUrl, htmlUrl } = extractEpAttachmentUrls(row);
   const publicLabel = typeof row.label === "string" ? row.label : String(identifier);
+  const contentType = docxUrl
+    ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    : htmlUrl
+      ? "text/html"
+      : pdfUrl
+        ? "application/pdf"
+        : null;
 
   return {
     id: `ep-od-${String(identifier).replace(/[^a-zA-Z0-9-]/g, "-")}`,
@@ -333,10 +340,12 @@ function normalizeEpRowToDocument(row: EpOpenDataRow): Document {
     bodyText: [title, titleNl, titleEn, row.work_type, procedureId, comNumber]
       .filter(Boolean)
       .join(". "),
-    sourceUrl: epSourceUrlForDocument({
-      identifier: String(identifier),
-      procedureId,
-    }),
+    sourceUrl:
+      htmlUrl ??
+      epSourceUrlForDocument({
+        identifier: String(identifier),
+        procedureId,
+      }),
     topics: [],
     politicalParty: null,
     politician: null,
@@ -348,7 +357,10 @@ function normalizeEpRowToDocument(row: EpOpenDataRow): Document {
       processType: row.process_type ?? null,
       liveSource: true,
       accessMethod: "ep_open_data_enrich",
-      ...(pdfUrl ? { pdfUrl, contentType: "application/pdf" } : {}),
+      ...(pdfUrl ? { pdfUrl } : {}),
+      ...(docxUrl ? { docxUrl } : {}),
+      ...(htmlUrl ? { htmlUrl } : {}),
+      ...(contentType ? { contentType } : {}),
       ...(procedureId ? { epProcedureId: procedureId } : {}),
       ...(comNumber ? { comNumber } : {}),
     },

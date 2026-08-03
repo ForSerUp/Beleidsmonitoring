@@ -142,9 +142,10 @@ export const ATTACHMENT_FETCH_TIMEOUT_MS = 15000;
 export async function fetchAllowedAttachment(
   url: URL,
   signal?: AbortSignal,
+  accept = "application/pdf,application/octet-stream,text/html,*/*",
 ): Promise<Response> {
   return fetch(url.toString(), {
-    headers: { Accept: "application/pdf,application/octet-stream,*/*" },
+    headers: { Accept: accept },
     signal,
     next: { revalidate: 0 },
   });

@@ -53,6 +53,18 @@ const SOURCE_DOCS: Partial<Record<DocumentSource, string>> = {
     "https://zoekservice.overheid.nl/sru/Search?operation=explain&version=1.2&x-connection=wgk",
   cvdr: "https://zoekservice.overheid.nl/sru/Search?x-connection=cvdr",
   open_raadsinformatie: "https://api.openraadsinformatie.nl/v1/elastic/",
+  // EU API / machine-readable entry points (portal URLs live in EU_SOURCE_URLS)
+  have_your_say:
+    "https://ec.europa.eu/info/law/better-regulation/brpapi/searchInitiatives",
+  eur_lex: "https://publications.europa.eu/webapi/rdf/sparql",
+  cellar: "https://publications.europa.eu/webapi/rdf/sparql",
+  official_journal: "https://publications.europa.eu/webapi/rdf/sparql",
+  ep_open_data: "https://data.europarl.europa.eu/api/v2/",
+  ep_legislative_observatory: "https://data.europarl.europa.eu/api/v2/procedures",
+  commission_work_programme: "https://publications.europa.eu/webapi/rdf/sparql",
+  council_register: "https://publications.europa.eu/webapi/rdf/sparql",
+  delegated_acts_register: "https://publications.europa.eu/webapi/rdf/sparql",
+  comitology_register: "https://publications.europa.eu/webapi/rdf/sparql",
 };
 
 interface SyncFeedCursorInfo {

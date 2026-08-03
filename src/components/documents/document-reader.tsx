@@ -25,6 +25,7 @@ import {
   isPdfContentType,
 } from "@/lib/documents/attachment-proxy";
 import {
+  resolveEpAttachmentUrl,
   resolveEpPdfUrl,
   resolveEpSourceUrl,
 } from "@/lib/sources/eu/ep-open-data-client";
@@ -40,15 +41,22 @@ function isPdfContentTypeLocal(contentType: string | null): boolean {
   return isPdfContentType(contentType);
 }
 
-/** TK-bijlagen zonder MIME-hint: vaak Word (Kamerbrief e.d.), niet PDF. */
+function isHtmlContentType(contentType: string | null): boolean {
+  if (!contentType) return false;
+  return contentType.toLowerCase().includes("html");
+}
+
+/** TK/EU-bijlagen zonder MIME-hint: vaak Word, niet PDF. */
 function shouldTryDocxPreview(
   contentType: string | null,
-  isTweedeKamer: boolean,
+  allowMimeGuess: boolean,
   hasMetadataPdfUrl: boolean,
+  hasMetadataDocxUrl: boolean,
 ): boolean {
-  if (isDocxContentType(contentType)) return true;
-  if (!isTweedeKamer || hasMetadataPdfUrl) return false;
+  if (hasMetadataDocxUrl || isDocxContentType(contentType)) return true;
+  if (!allowMimeGuess || hasMetadataPdfUrl) return false;
   if (contentType && isPdfContentType(contentType)) return false;
+  if (contentType && isHtmlContentType(contentType)) return false;
   return !contentType;
 }
 
@@ -59,6 +67,10 @@ function toEmbeddablePdfSrc(pdfUrl: string): string {
 
 function toDocxPreviewSrc(resourceUrl: string): string {
   return `/api/documents/preview?url=${encodeURIComponent(resourceUrl)}`;
+}
+
+function toHtmlPreviewSrc(htmlUrl: string): string {
+  return `/api/documents/html?url=${encodeURIComponent(htmlUrl)}`;
 }
 
 function friendlyMimeLabel(contentType: string | null): string {
@@ -184,14 +196,26 @@ export function DocumentReader({
     typeof resolvedDocument.metadata.pdfUrl === "string"
       ? (resolvedDocument.metadata.pdfUrl as string)
       : null;
+  const rawMetadataDocxUrl =
+    typeof resolvedDocument.metadata.docxUrl === "string"
+      ? (resolvedDocument.metadata.docxUrl as string)
+      : null;
+  const rawMetadataHtmlUrl =
+    typeof resolvedDocument.metadata.htmlUrl === "string"
+      ? (resolvedDocument.metadata.htmlUrl as string)
+      : null;
   const metadataPdfUrl = isEpOpenData
     ? resolveEpPdfUrl(rawMetadataPdfUrl)
     : rawMetadataPdfUrl;
-  const resourceUrl =
-    metadataPdfUrl ??
-    (isTweedeKamer
-      ? buildTweedeKamerResourceUrl(resolvedDocument.externalId)
-      : null);
+  const metadataDocxUrl = isEpOpenData
+    ? resolveEpAttachmentUrl(rawMetadataDocxUrl)
+    : rawMetadataDocxUrl;
+  const metadataHtmlUrl = isEpOpenData
+    ? resolveEpAttachmentUrl(rawMetadataHtmlUrl)
+    : rawMetadataHtmlUrl;
+  const tkResourceUrl = isTweedeKamer
+    ? buildTweedeKamerResourceUrl(resolvedDocument.externalId)
+    : null;
   const epSourceUrl = isEpOpenData
     ? resolveEpSourceUrl({
         sourceUrl: resolvedDocument.sourceUrl,
@@ -206,22 +230,52 @@ export function DocumentReader({
     typeof resolvedDocument.metadata.contentLength === "number"
       ? resolvedDocument.metadata.contentLength
       : null;
-  // Alleen echte PDF's inline embedden. DOCX e.d. (vaak bij Schriftelijke vragen)
-  // geven in de browser-viewer "0 van 0" / endless loading. Non-PDF upstream
-  // responses are rejected by `/api/documents/pdf` with a readable error page.
+  // Alleen echte PDF's inline embedden. DOCX → Mammoth HTML-preview (NL + EU).
+  // Native HTML → `/api/documents/html` same-origin iframe.
   const canEmbedPdf =
-    Boolean(resourceUrl) &&
-    (Boolean(metadataPdfUrl) || isPdfContentTypeLocal(contentType));
+    Boolean(metadataPdfUrl) ||
+    (Boolean(tkResourceUrl) && isPdfContentTypeLocal(contentType));
+  // TK may omit MIME on Word bijlagen; EU only previews DOCX when we have a URL.
   const canPreviewDocx =
-    Boolean(resourceUrl) &&
-    shouldTryDocxPreview(contentType, isTweedeKamer, Boolean(metadataPdfUrl));
+    Boolean(metadataDocxUrl) ||
+    shouldTryDocxPreview(
+      contentType,
+      isTweedeKamer,
+      Boolean(metadataPdfUrl),
+      false,
+    );
+  const canEmbedHtml =
+    Boolean(metadataHtmlUrl) ||
+    (isEuDocument &&
+      !metadataPdfUrl &&
+      !metadataDocxUrl &&
+      (/\/TXT\/HTML\//i.test(epSourceUrl) || isHtmlContentType(contentType)));
+  const pdfResourceUrl = metadataPdfUrl ?? (canEmbedPdf ? tkResourceUrl : null);
+  const docxResourceUrl =
+    metadataDocxUrl ??
+    (canPreviewDocx && isTweedeKamer ? tkResourceUrl : null);
+  const htmlResourceUrl =
+    metadataHtmlUrl ?? (canEmbedHtml ? epSourceUrl : null);
+  const downloadUrl =
+    pdfResourceUrl ?? docxResourceUrl ?? htmlResourceUrl ?? tkResourceUrl;
   const embedSrc =
-    canEmbedPdf && resourceUrl ? toEmbeddableSrc(resourceUrl) : null;
+    canEmbedPdf && pdfResourceUrl ? toEmbeddableSrc(pdfResourceUrl) : null;
   const docxPreviewSrc =
-    canPreviewDocx && resourceUrl ? toDocxPreviewSrc(resourceUrl) : null;
-  const inlinePreviewSrc = embedSrc ?? docxPreviewSrc;
+    canPreviewDocx && docxResourceUrl
+      ? toDocxPreviewSrc(docxResourceUrl)
+      : null;
+  const htmlPreviewSrc =
+    canEmbedHtml && htmlResourceUrl
+      ? toHtmlPreviewSrc(htmlResourceUrl)
+      : null;
+  // EU: prefer DOCX→HTML (reliable distribution/doc), then PDF, then HTML proxy
+  // (EUR-Lex/portal pages often bot-check server-side fetches).
+  const inlinePreviewSrc = isEuDocument
+    ? docxPreviewSrc ?? embedSrc ?? htmlPreviewSrc
+    : embedSrc ?? docxPreviewSrc ?? htmlPreviewSrc;
   const defaultTab =
-    inlinePreviewSrc && (preferPdf || docxPreviewSrc)
+    inlinePreviewSrc &&
+    (preferPdf || docxPreviewSrc || htmlPreviewSrc || isEuDocument)
       ? "bijlage"
       : "tekst";
 
@@ -318,9 +372,11 @@ export function DocumentReader({
                   <p className="text-sm font-medium text-slate-900">
                     {isDemoSeed
                       ? "Voorbeeldbijlage (demomodus)"
-                      : docxPreviewSrc
-                        ? "Word-document (HTML-preview)"
-                        : "PDF-document"}
+                      : htmlPreviewSrc && inlinePreviewSrc === htmlPreviewSrc
+                        ? "HTML-document"
+                        : docxPreviewSrc && inlinePreviewSrc === docxPreviewSrc
+                          ? "Word-document (HTML-preview)"
+                          : "PDF-document"}
                   </p>
                   <p className="text-xs text-slate-500">
                     {isDemoSeed
@@ -346,7 +402,7 @@ export function DocumentReader({
                   <Badge variant="warning">Demo-document</Badge>
                 )}
                 <Button asChild size="sm" variant="outline">
-                  <a href={resourceUrl ?? undefined} target="_blank" rel="noopener noreferrer">
+                  <a href={downloadUrl ?? epSourceUrl} target="_blank" rel="noopener noreferrer">
                     <Download className="h-3.5 w-3.5" />
                     Open in nieuw tabblad
                   </a>
@@ -370,7 +426,7 @@ export function DocumentReader({
               </div>
             )}
           </div>
-        ) : resourceUrl && !isPdfContentTypeLocal(contentType) && !canPreviewDocx ? (
+        ) : downloadUrl && !isPdfContentTypeLocal(contentType) && !canPreviewDocx && !canEmbedHtml ? (
           <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-amber-300 bg-amber-50/60 px-6 py-10 text-center">
             <FileText className="h-10 w-10 text-amber-600" />
             <p className="text-sm font-medium text-slate-900">
@@ -385,7 +441,7 @@ export function DocumentReader({
             </p>
             <div className="flex flex-wrap justify-center gap-2">
               <Button asChild size="sm">
-                <a href={resourceUrl} target="_blank" rel="noopener noreferrer">
+                <a href={downloadUrl} target="_blank" rel="noopener noreferrer">
                   <Download className="h-3.5 w-3.5" />
                   Bestand downloaden / openen
                 </a>
@@ -403,12 +459,12 @@ export function DocumentReader({
             <FileText className="h-10 w-10 text-slate-400" />
             <p className="text-sm font-medium text-slate-900">
               {isEuDocument
-                ? "Geen PDF-preview beschikbaar voor dit EU-document"
+                ? "Geen inline preview beschikbaar voor dit EU-document"
                 : "Geen PDF-weergave beschikbaar voor deze bron"}
             </p>
             <p className="max-w-sm text-xs text-slate-500">
               {isEuDocument
-                ? "Er is geen geverifieerde PDF-URL beschikbaar. Bekijk de tekst in het tabblad Tekst of open de officiële bronpagina."
+                ? "Er is geen betrouwbare PDF/DOCX/HTML-bijlage beschikbaar. Bekijk de tekst in het tabblad Tekst of open de officiële HTML-bronpagina."
                 : "Bekijk de volledige tekst in het tabblad Tekst, of open het document rechtstreeks bij de bron."}
             </p>
             <Button asChild size="sm" variant="outline">

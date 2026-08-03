@@ -12,7 +12,7 @@ export const CELLAR_SPARQL_ENDPOINT =
   "https://publications.europa.eu/webapi/rdf/sparql";
 
 /** Bump when EU Cellar normalization/enrichment changes — clears stale localStorage. */
-export const EU_CELLAR_ADAPTER_VERSION = 2;
+export const EU_CELLAR_ADAPTER_VERSION = 3;
 
 const RESOURCE_TYPE_BASE =
   "http://publications.europa.eu/resource/authority/resource-type";
@@ -209,7 +209,8 @@ function parseComFromSameAs(sameAs: string | undefined | null): string | null {
   return null;
 }
 
-function buildSourceUrl(options: {
+/** EUR-Lex HTML view (browser-friendly; mirrors NL `.html` source pages). */
+export function buildEurLexHtmlUrl(options: {
   celex: string | null;
   cellarUuid: string | null;
   sameAs: string | null;
@@ -218,19 +219,29 @@ function buildSourceUrl(options: {
 }): string {
   const lang = options.preferLanguage ?? "NL";
   if (options.celex) {
-    return `https://eur-lex.europa.eu/legal-content/${lang}/TXT/?uri=CELEX:${encodeURIComponent(options.celex)}`;
+    return `https://eur-lex.europa.eu/legal-content/${lang}/TXT/HTML/?uri=CELEX:${encodeURIComponent(options.celex)}`;
   }
   if (options.cellarUuid) {
-    return `https://eur-lex.europa.eu/legal-content/${lang}/TXT/?uri=CELLAR:${options.cellarUuid}`;
+    return `https://eur-lex.europa.eu/legal-content/${lang}/TXT/HTML/?uri=CELLAR:${options.cellarUuid}`;
   }
   if (options.ojRef) {
-    return `https://eur-lex.europa.eu/legal-content/${lang}/TXT/?uri=OJ:${options.ojRef.label.replace(" ", ":")}`;
+    return `https://eur-lex.europa.eu/legal-content/${lang}/TXT/HTML/?uri=OJ:${options.ojRef.label.replace(" ", ":")}`;
   }
   if (options.sameAs?.includes(OJ_RESOURCE_BASE)) {
     const base = options.sameAs.replace(/_SIG$/i, "");
-    return `https://eur-lex.europa.eu/legal-content/${lang}/TXT/?uri=${encodeURIComponent(base.split("/").pop() ?? base)}`;
+    return `https://eur-lex.europa.eu/legal-content/${lang}/TXT/HTML/?uri=${encodeURIComponent(base.split("/").pop() ?? base)}`;
   }
   return "https://eur-lex.europa.eu/";
+}
+
+function buildSourceUrl(options: {
+  celex: string | null;
+  cellarUuid: string | null;
+  sameAs: string | null;
+  ojRef: OjHumanRef | null;
+  preferLanguage?: "NL" | "EN";
+}): string {
+  return buildEurLexHtmlUrl(options);
 }
 
 function buildComNumber(celex: string | null): string | null {
@@ -500,6 +511,13 @@ export function normalizeCellarRow(
   const euStatus: EuStatus =
     documentType === "official_journal_publication" ? "published" : "in_progress";
   const pdfUrl = buildCellarPdfUrl(row.manifestation);
+  const htmlUrl = buildEurLexHtmlUrl({
+    celex,
+    cellarUuid,
+    sameAs: row.sameAs ?? null,
+    ojRef: ojHuman,
+    preferLanguage: "NL",
+  });
   const ojRefLabel = row.ojRef ?? row.contentOjRef ?? ojHuman?.label ?? null;
   const summary =
     originalTitle && originalTitle !== title
@@ -532,13 +550,7 @@ export function normalizeCellarRow(
     bodyText: [title, titleEn, titleNl, celex, comNumber, ojRefLabel, typeCode]
       .filter(Boolean)
       .join(". "),
-    sourceUrl: buildSourceUrl({
-      celex,
-      cellarUuid,
-      sameAs: row.sameAs ?? null,
-      ojRef: ojHuman,
-      preferLanguage: "NL",
-    }),
+    sourceUrl: htmlUrl,
     topics: [],
     politicalParty: null,
     politician: null,
@@ -548,6 +560,7 @@ export function normalizeCellarRow(
       resourceType: typeCode,
       liveSource: true,
       adapterVersion: EU_CELLAR_ADAPTER_VERSION,
+      htmlUrl,
       ...(pdfUrl ? { pdfUrl, contentType: "application/pdf" } : {}),
       ...(ojRefLabel ? { ojReference: ojRefLabel } : {}),
       ...(originalTitle ? { originalTitle } : {}),
