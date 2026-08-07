@@ -1,11 +1,14 @@
 /**
- * Fase 1 health check — validates archive pipeline state without starting jobs.
+ * Fase A health check — validates archive pipeline + FTS + extract outbox.
  *
  * Usage: npx tsx scripts/test-archive-health.mts
+ *        npm run test:archive-health
  */
 
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { expandFtsQuery } from "../src/lib/search/expand-fts-query";
+import { envFlag } from "../src/lib/archive/env-flags";
 
 function loadEnvFile(filePath: string) {
   if (!existsSync(filePath)) return;
@@ -34,6 +37,9 @@ const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!url || !serviceKey) {
   console.error("Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
+  console.error(
+    "Cannot run live health checks. Unit tests still work: npm run test:archive-recall && npm run test:nl-search && npm run test:expand-fts",
+  );
   process.exit(1);
 }
 
@@ -53,21 +59,76 @@ async function countTable(table: string, filter?: string): Promise<number | null
   return match ? Number(match[1]) : 0;
 }
 
-async function rpcSearch(q: string): Promise<{ ok: boolean; count: number }> {
+async function rpcExists(name: string, body: Record<string, unknown>): Promise<boolean> {
+  const res = await fetch(`${url}/rest/v1/rpc/${name}`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.ok;
+}
+
+function summarizeRpcError(status: number, body: string): string {
+  if (body.includes("57014") || body.includes("statement timeout")) {
+    return `${status}: statement_timeout (57014)`;
+  }
+  if (body.includes("PGRST203")) {
+    return `${status}: PGRST203 overload — apply supabase/migrations/007_fix_fts_archive_overloads.sql`;
+  }
+  return `${status}: ${body.slice(0, 180)}`;
+}
+
+async function rpcSearch(q: string): Promise<{ ok: boolean; count: number; ftsTotal: number | null; error?: string }> {
   const res = await fetch(`${url}/rest/v1/rpc/bm_search_documents_archive`, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ search_query: q, min_score: 0, result_limit: 5, result_offset: 0 }),
+    body: JSON.stringify({
+      search_query: q,
+      min_score: 0,
+      result_limit: 5,
+      result_offset: 0,
+      filter_area: "NL",
+    }),
   });
-  if (!res.ok) return { ok: false, count: 0 };
+  if (!res.ok) {
+    const errText = await res.text();
+    return { ok: false, count: 0, ftsTotal: null, error: summarizeRpcError(res.status, errText) };
+  }
+
+  const countRes = await fetch(`${url}/rest/v1/rpc/bm_search_documents_archive_count`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ search_query: q, min_score: 0, filter_area: "NL" }),
+  });
+  const countBody = await countRes.text();
+  const ftsTotal = countRes.ok ? Number(countBody) : null;
   const data = (await res.json()) as unknown[];
-  return { ok: true, count: Array.isArray(data) ? data.length : 0 };
+  const hasBody =
+    Array.isArray(data) &&
+    data.length > 0 &&
+    typeof (data[0] as { body_text?: unknown }).body_text === "string";
+  return {
+    ok: true,
+    count: Array.isArray(data) ? data.length : 0,
+    ftsTotal,
+    error: !countRes.ok
+      ? summarizeRpcError(countRes.status, countBody)
+      : hasBody || !data.length
+        ? undefined
+        : "rows missing body_text — re-apply migration 006",
+  };
 }
 
 async function main() {
-  const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
+  const checks: Array<{ name: string; ok: boolean; detail: string; soft?: boolean }> = [];
 
-  const tables = ["bm_sources", "bm_documents", "bm_sync_runs", "bm_raw_records"];
+  const tables = [
+    "bm_sources",
+    "bm_documents",
+    "bm_sync_runs",
+    "bm_raw_records",
+    "bm_outbox_events",
+  ];
   for (const table of tables) {
     const count = await countTable(table);
     checks.push({
@@ -77,39 +138,126 @@ async function main() {
     });
   }
 
-  const tkCount = await countTable("bm_documents", "source=eq.tweede_kamer");
+  for (const source of [
+    "tweede_kamer",
+    "officiele_bekendmakingen",
+    "bwb",
+  ] as const) {
+    const n = await countTable("bm_documents", `source=eq.${source}`);
+    checks.push({
+      name: `docs:${source}`,
+      ok: n !== null,
+      detail: `${n ?? 0} docs`,
+      soft: true, // empty is ok before backfill
+    });
+  }
+
+  const claimOk = await rpcExists("bm_claim_outbox_batch", { claim_limit: 1 });
   checks.push({
-    name: "tk_documents",
-    ok: (tkCount ?? 0) > 0,
-    detail: `${tkCount ?? 0} TK docs`,
+    name: "rpc:bm_claim_outbox_batch",
+    ok: claimOk,
+    detail: claimOk
+      ? "migration 006 applied"
+      : "MISSING — apply supabase/migrations/006_outbox_claim_and_fts_body.sql",
   });
 
   const fts = await rpcSearch("Brandstoftransitie");
   checks.push({
     name: "fts_archive_rpc",
-    ok: fts.ok,
-    detail: fts.ok ? `${fts.count} sample hits` : "RPC failed",
+    ok: fts.ok && !fts.error,
+    detail: fts.ok
+      ? fts.error
+        ? fts.error
+        : `${fts.count} sample hits`
+      : (fts.error ?? "RPC failed").includes("PGRST203")
+        ? "PGRST203 overload — apply supabase/migrations/007_fix_fts_archive_overloads.sql"
+        : fts.error ?? "RPC failed — apply migrations 003–007",
   });
 
-  const archiveOn = process.env.ARCHIVE_PIPELINE_ENABLED === "true";
+  const ceRaw = await rpcSearch("circulaire economie");
+  const ceExpandedQuery = expandFtsQuery("circulaire economie");
+  const ceExpanded = await rpcSearch(ceExpandedQuery);
+  const ceExpandedHits = ceExpanded.ftsTotal ?? ceExpanded.count;
+  checks.push({
+    name: "ce_query_hits",
+    ok: Boolean(ceRaw.ok && ceExpanded.ok && !ceExpanded.error && ceExpandedHits > 0),
+    detail: ceRaw.ok
+      ? `raw=${ceRaw.ftsTotal ?? ceRaw.count} expanded=${ceExpandedHits} (q=${ceExpandedQuery.slice(0, 60)}…)${
+          ceExpanded.error ? ` — ${ceExpanded.error}` : ceExpanded.ok ? "" : ` — ${ceExpanded.error ?? "expanded RPC failed"}`
+        }`
+      : ceRaw.error ?? "CE count RPC failed",
+  });
+
+  // Count RPC alone is enough to prove FTS index works even if search rows time out.
+  const countOnly = await fetch(`${url}/rest/v1/rpc/bm_search_documents_archive_count`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      search_query: ceExpandedQuery,
+      min_score: 0,
+      filter_area: "NL",
+    }),
+  });
+  const countBody = await countOnly.text();
+  const countVal = countOnly.ok ? Number(countBody) : null;
+  checks.push({
+    name: "fts_count_rpc",
+    ok: countOnly.ok && countVal != null && !Number.isNaN(countVal),
+    detail: countOnly.ok
+      ? `${countVal} CE expanded hits`
+      : summarizeRpcError(countOnly.status, countBody),
+  });
+
+  const pending = await countTable(
+    "bm_outbox_events",
+    "status=eq.pending&event_type=eq.extract_text",
+  );
+  const dead = await countTable(
+    "bm_outbox_events",
+    "status=eq.dead&event_type=eq.extract_text",
+  );
+  checks.push({
+    name: "extract_outbox",
+    ok: pending !== null && dead !== null,
+    detail: `pending=${pending ?? "?"} dead=${dead ?? "?"}${
+      (pending ?? 0) > 10_000
+        ? " — large backlog; drain with npm run archive:worker (Fase B)"
+        : ""
+    }`,
+    soft: true,
+  });
+
+  const archiveOn = envFlag("ARCHIVE_PIPELINE_ENABLED", false);
+  const searchOn =
+    !envFlag("ARCHIVE_SEARCH_DISABLED", false) &&
+    (envFlag("ARCHIVE_SEARCH_ENABLED", false) || archiveOn);
   checks.push({
     name: "ARCHIVE_PIPELINE_ENABLED",
     ok: archiveOn,
     detail: archiveOn ? "true" : "false",
   });
+  checks.push({
+    name: "archive_search_effective",
+    ok: searchOn,
+    detail: searchOn
+      ? "FTS path on"
+      : "off — set ARCHIVE_PIPELINE_ENABLED or ARCHIVE_SEARCH_ENABLED",
+  });
 
-  console.log("\n=== Archive health check ===\n");
+  console.log("\n=== Archive health check (Track A) ===\n");
   let failed = 0;
   for (const c of checks) {
-    const mark = c.ok ? "PASS" : "FAIL";
-    if (!c.ok) failed += 1;
+    const hardFail = !c.ok && !c.soft;
+    const mark = c.ok ? "PASS" : c.soft ? "WARN" : "FAIL";
+    if (hardFail) failed += 1;
     console.log(`[${mark}] ${c.name}: ${c.detail}`);
   }
 
   console.log("\nManual UI tests:");
   console.log("  1. /admin/sources — coverage + SyncFeed cursor");
-  console.log("  2. Document detail — Roadmap Brandstoftransitie Zeevaart");
-  console.log("  3. NL search — same title (note cache vs archive mode)");
+  console.log("  2. GET /api/archive/baseline — doc counts + CE hits + outbox");
+  console.log("  3. NL search — 'circulaire economie' (note X / Y index counts)");
+  console.log("  4. Drain extract: npm run archive:worker -- --extractLimit=50 --loops=5");
 
   process.exit(failed > 0 ? 1 : 0);
 }

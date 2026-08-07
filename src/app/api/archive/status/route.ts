@@ -4,6 +4,7 @@ import {
   loadSourceRegistry,
 } from "@/lib/archive/coverage";
 import { isArchivePipelineEnabled } from "@/lib/archive/config";
+import { listEnabledBreadthSources } from "@/lib/archive/breadth-config";
 import { getAllSourceStatuses, getSyncFeedCursorInfo } from "@/lib/sources/adapters";
 
 export const runtime = "nodejs";
@@ -24,6 +25,8 @@ export async function GET() {
       coverage,
       runtimeStatuses,
       syncFeedCursor: getSyncFeedCursorInfo(),
+      breadthSourcesEnabled: listEnabledBreadthSources().map((gate) => gate.id),
+      baselineEndpoint: "/api/archive/baseline",
     });
   } catch (error) {
     return NextResponse.json(

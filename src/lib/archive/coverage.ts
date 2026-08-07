@@ -4,6 +4,10 @@ import {
   isSourceAdapterEnabled,
   SOURCE_COVERAGE_STARTS,
 } from "@/lib/archive/config";
+import {
+  bodyLooksSubstantive,
+  hasResourceExtractFlag,
+} from "@/lib/archive/text-quality";
 import type { CoverageMetrics } from "@/lib/archive/types";
 
 /** In-memory registry mirror for demo / pre-migration environments. */
@@ -28,7 +32,7 @@ const STATIC_REGISTRY: SourceRegistryEntry[] = [
     organisation: "Tweede Kamer der Staten-Generaal",
     monitoringArea: "NL",
     enabled: true,
-    approvedForBackfill: false,
+    approvedForBackfill: true,
     coverageContract: {
       collection: "Document SyncFeed",
       historyStart: "2008-01-01",
@@ -48,7 +52,7 @@ const STATIC_REGISTRY: SourceRegistryEntry[] = [
     organisation: "KOOP / Logius",
     monitoringArea: "NL",
     enabled: true,
-    approvedForBackfill: false,
+    approvedForBackfill: true,
     coverageContract: {
       collection: "officielepublicaties",
       defaultIncrementalFrom: SOURCE_COVERAGE_STARTS.officiele_bekendmakingen,
@@ -65,11 +69,19 @@ const STATIC_REGISTRY: SourceRegistryEntry[] = [
     monitoringArea: "NL",
     enabled: true,
     approvedForBackfill: false,
-    coverageContract: { collection: "KOOP phrase Eerste Kamer", note: "derived" },
+    coverageContract: {
+      collection: "officielepublicaties",
+      derivedFilter: 'dt.creator="Eerste Kamer"',
+      note: "derived via KOOP — no independent EK API",
+    },
     syncConfig: { interactiveMaxPages: 10 },
-    knownLimits: ["Derived KOOP filter"],
+    knownLimits: [
+      "Afgeleid via KOOP (creator-filter)",
+      "Geen eigen open-data-API",
+      "Overlapt met OEP-records — link via identifiers, merge niet",
+    ],
     featureFlag: null,
-    licenceNotes: null,
+    licenceNotes: "Fair use (via KOOP)",
   },
   {
     id: "rijksoverheid",
@@ -78,11 +90,19 @@ const STATIC_REGISTRY: SourceRegistryEntry[] = [
     monitoringArea: "NL",
     enabled: true,
     approvedForBackfill: false,
-    coverageContract: { defaultIncrementalFrom: SOURCE_COVERAGE_STARTS.rijksoverheid },
+    coverageContract: {
+      defaultIncrementalFrom: SOURCE_COVERAGE_STARTS.rijksoverheid,
+      derivedFilter: "ministry creator allow-list",
+      note: "derived via KOOP — no document RSS",
+    },
     syncConfig: { interactiveMaxPages: 10 },
-    knownLimits: ["Creator filter may be incomplete"],
+    knownLimits: [
+      "Afgeleid via KOOP (ministeriële creator-lijst)",
+      "Geen document-RSS meer",
+      "Overlapt met OEP — link via oep_id/kst, merge niet",
+    ],
     featureFlag: null,
-    licenceNotes: null,
+    licenceNotes: "Fair use (via KOOP)",
   },
   {
     id: "bwb",
@@ -90,7 +110,7 @@ const STATIC_REGISTRY: SourceRegistryEntry[] = [
     organisation: "KOOP / Logius",
     monitoringArea: "NL",
     enabled: true,
-    approvedForBackfill: false,
+    approvedForBackfill: true,
     coverageContract: { defaultIncrementalFrom: SOURCE_COVERAGE_STARTS.bwb },
     syncConfig: { interactiveMaxPages: 10 },
     knownLimits: ["Default date 2026-01-01 incremental", "toestand XML URL only"],
@@ -99,14 +119,21 @@ const STATIC_REGISTRY: SourceRegistryEntry[] = [
   },
   {
     id: "internetconsultatie",
-    name: "Internetconsultatie",
+    name: "Internetconsultatie (alleen open)",
     organisation: "Overheid.nl",
     monitoringArea: "NL",
     enabled: true,
     approvedForBackfill: false,
-    coverageContract: { note: "open consultaties only — not full history" },
+    coverageContract: {
+      note: "open consultaties only — not full history",
+      endpoint: "rest/openconsultaties",
+    },
     syncConfig: { interactiveMaxPages: 1 },
-    knownLimits: ["Open list only"],
+    knownLimits: [
+      "Alleen open consultaties",
+      "Geen gesloten historiek of bijlagen",
+      "Geen full-text extractie",
+    ],
     featureFlag: null,
     licenceNotes: null,
   },
@@ -120,9 +147,13 @@ const STATIC_REGISTRY: SourceRegistryEntry[] = [
     coverageContract: {
       collection: "wgk + eur",
       defaultIncrementalFrom: SOURCE_COVERAGE_STARTS.wetgevingskalender,
+      documentType: "Wetgevingskalender",
     },
     syncConfig: { interactiveMaxPages: 10 },
-    knownLimits: ["New adapter; metadata-focused"],
+    knownLimits: [
+      "Metadata-focused (WGK/EUR)",
+      "Zichtbaar als documenttype Wetgevingskalender",
+    ],
     featureFlag: "SOURCE_WETGEVINGSKALENDER_ENABLED",
     licenceNotes: "KOOP SRU public",
   },
@@ -136,9 +167,14 @@ const STATIC_REGISTRY: SourceRegistryEntry[] = [
     coverageContract: {
       collection: "x-connection=cvdr",
       defaultIncrementalFrom: SOURCE_COVERAGE_STARTS.cvdr,
+      documentType: "Lokale regeling",
     },
     syncConfig: { interactiveMaxPages: 10 },
-    knownLimits: ["Verify schema in staging before backfill"],
+    knownLimits: [
+      "Documenttype Lokale regeling",
+      "Org-mapping Gemeente/Provincie/Waterschap",
+      "Verify schema before backfill",
+    ],
     featureFlag: "SOURCE_CVDR_ENABLED",
     licenceNotes: "KOOP SRU public",
   },
@@ -237,7 +273,9 @@ export async function computeCoverageMetrics(
   const supabase = createServiceClient();
   if (!supabase) return base;
 
-  const [docs, raw, checkpoint, lastRun, texts] = await Promise.all([
+  // bm_document_texts has no source_id column — only document_version_id —
+  // so a global texts count must not override per-source textCoverage.
+  const [docs, raw, checkpoint, lastRun] = await Promise.all([
     supabase
       .from("bm_documents")
       .select("id, published_at, body_text", { count: "exact" })
@@ -268,11 +306,6 @@ export async function computeCoverageMetrics(
           .limit(1)
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
-    isArchivePipelineEnabled()
-      ? supabase
-          .from("bm_document_texts")
-          .select("id", { count: "exact", head: true })
-      : Promise.resolve({ count: null, error: null }),
   ]);
 
   const newest = await supabase
@@ -323,21 +356,23 @@ export async function computeCoverageMetrics(
 
   base.metadataCoverage = coverageRatio(base.rawRecords ?? docCount, base.upstreamTotal);
 
-  // Text coverage: documents with non-empty body_text vs all docs (projection heuristic)
   if (docCount && docCount > 0) {
-    const withText = await supabase
+    const { data: bodyRows } = await supabase
       .from("bm_documents")
-      .select("id", { count: "exact", head: true })
+      .select("body_text, metadata")
       .eq("source", sourceId)
-      .neq("body_text", "");
-    const textCount = withText.count ?? 0;
-    base.textCoverage = coverageRatio(textCount, docCount);
-    // Index ≈ documents with search_vector (all rows have generated column)
-    base.indexCoverage = coverageRatio(docCount, docCount);
-  }
+      .limit(5000);
 
-  if (texts.count != null && docCount) {
-    base.textCoverage = coverageRatio(texts.count, docCount);
+    const substantiveCount = (bodyRows ?? []).filter((row) => {
+      const body = (row as { body_text?: string }).body_text ?? "";
+      const metadata = (row as { metadata?: Record<string, unknown> }).metadata;
+      return bodyLooksSubstantive(body) || hasResourceExtractFlag(metadata);
+    }).length;
+
+    // Prefer per-source substantive-body heuristic (bodyLooksSubstantive /
+    // hasResourceExtractFlag) over any global bm_document_texts count.
+    base.textCoverage = coverageRatio(substantiveCount, docCount);
+    base.indexCoverage = coverageRatio(docCount, docCount);
   }
 
   return base;

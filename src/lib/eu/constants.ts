@@ -64,7 +64,7 @@ export const EU_SOURCE_LABELS: Record<EuropeanSource, string> = {
   eur_lex: "EUR-Lex",
   cellar: "Cellar (Publications Office)",
   ep_legislative_observatory: "EP Legislative Observatory",
-  ep_open_data: "European Parliament (commissie- en stemdocumenten)",
+  ep_open_data: "European Parliament (documenten + parlementaire vragen)",
   council_register: "Public Register of Council Documents",
   delegated_acts_register: "Interinstitutional Register of Delegated Acts",
   comitology_register: "Comitology Register",
@@ -98,7 +98,7 @@ export const EU_SOURCE_CONNECTION_NOTES: Record<EuropeanSource, string | null> =
   ep_legislative_observatory:
     "Live: EP Open Data /procedures (jaarfilter). Geen OEIL bulk-RSS.",
   ep_open_data:
-    "Live: EP Open Data v2 (commissie-, plenum- en aangenomen teksten). Jaarfilter verplicht.",
+    "Live: EP Open Data v2 (commissie-, plenum-, aangenomen teksten + written/oral questions). Jaarfilter verplicht.",
   council_register:
     "Proxy (partial): Cellar NOTE — niet het officiële Raad-register. Geen volledige primaire coverage.",
   delegated_acts_register:
@@ -124,6 +124,8 @@ export const EU_DOCUMENT_TYPES: EuDocumentType[] = [
   "legislative_resolution",
   "plenary_vote",
   "roll_call_vote",
+  "written_question",
+  "oral_question",
   "council_document",
   "presidency_compromise",
   "general_approach",
@@ -151,6 +153,8 @@ export const EU_DOCUMENT_TYPE_LABELS: Record<EuDocumentType, string> = {
   legislative_resolution: "Legislative resolution",
   plenary_vote: "Plenary vote",
   roll_call_vote: "Roll-call vote",
+  written_question: "Schriftelijke vraag (EP)",
+  oral_question: "Mondelinge vraag (EP)",
   council_document: "Council document",
   presidency_compromise: "Presidency compromise",
   general_approach: "General approach",

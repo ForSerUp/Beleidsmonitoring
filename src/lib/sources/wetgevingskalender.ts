@@ -6,6 +6,7 @@ import {
   mapOrganisation,
   toIsoDate,
 } from "@/lib/sources/normalize";
+import { attachNlIdentifiersToDocument } from "@/lib/sources/nl-dedup";
 import { resolveSinceDate } from "@/lib/archive/config";
 import { hashPayload } from "@/lib/archive/hash";
 import type { RawSourceRecord, SourcePage } from "@/lib/archive/types";
@@ -121,7 +122,7 @@ function normalizeItem(item: WgkItem): Document {
   const sourceUrl =
     item.url?.replace(/^http:/, "https:") ??
     `https://wetgevingskalender.overheid.nl/${item.identifier}`;
-  return {
+  return attachNlIdentifiersToDocument({
     id: `wgk-${item.connection}-${item.identifier}`,
     externalId: `${item.connection}:${item.identifier}`,
     source: "wetgevingskalender",
@@ -147,7 +148,7 @@ function normalizeItem(item: WgkItem): Document {
       creator: item.creator,
     },
     createdAt: new Date().toISOString(),
-  };
+  });
 }
 
 async function fetchConnectionPage(

@@ -8,6 +8,10 @@ import {
   getInteractiveExtractCap,
   isArchivePipelineEnabled,
 } from "@/lib/archive/config";
+import {
+  extractLooksSuccessful,
+  isPermanentExtractSkip,
+} from "@/lib/archive/text-quality";
 import type { Document } from "@/lib/types";
 import { persistDocumentsToSupabase } from "@/lib/supabase/sync-documents";
 import { createServiceClient } from "@/lib/supabase/admin";
@@ -18,6 +22,7 @@ import {
   normalizeTweedeKamerDocument,
   type TkDocumentRaw,
 } from "@/lib/sources/tweede-kamer";
+import { enrichKoopDocumentWithText } from "@/lib/sources/koop-text-extract";
 
 /** Resolve outbox payload → Document without preview extract (archiveMode later). */
 async function defaultResolveDocument(
@@ -52,6 +57,55 @@ async function defaultResolveDocument(
   return mapDocumentRow(data as BmDocumentRow);
 }
 
+async function enrichDocumentForArchive(doc: Document): Promise<Document> {
+  if (doc.source === "tweede_kamer") {
+    const { enrichDocumentWithResourceText } = await import(
+      "@/lib/sources/tweede-kamer-resource"
+    );
+    return enrichDocumentWithResourceText(doc, { archiveMode: true });
+  }
+
+  if (
+    doc.source === "officiele_bekendmakingen" ||
+    doc.source === "bwb" ||
+    doc.source === "rijksoverheid" ||
+    doc.source === "eerste_kamer"
+  ) {
+    return enrichKoopDocumentWithText(doc, { archiveMode: true });
+  }
+
+  return doc;
+}
+
+function extractSucceeded(doc: Document, before: Document): boolean {
+  return extractLooksSuccessful(doc.metadata, doc.bodyText, before.bodyText);
+}
+
+/** Permanent skip: no URL/asset to extract from — retry won't help. */
+function hasNoExtractableAsset(doc: Document): boolean {
+  if (doc.source === "tweede_kamer") {
+    return !doc.metadata.contentType;
+  }
+  if (doc.source === "bwb") {
+    return typeof doc.metadata.toestandXmlUrl !== "string";
+  }
+  if (
+    doc.source === "officiele_bekendmakingen" ||
+    doc.source === "rijksoverheid" ||
+    doc.source === "eerste_kamer"
+  ) {
+    return !doc.sourceUrl?.trim() && !doc.metadata.identifier;
+  }
+  return true;
+}
+
+function extractFailureReason(doc: Document): string {
+  if (typeof doc.metadata.resourceNote === "string" && doc.metadata.resourceNote) {
+    return doc.metadata.resourceNote;
+  }
+  return "extract mislukt of geen tekst";
+}
+
 /**
  * Archive extract path: no interactive 25-cap.
  * Processes outbox extract_text events or an explicit document list.
@@ -59,19 +113,17 @@ async function defaultResolveDocument(
 export async function processExtractOutbox(options?: {
   limit?: number;
   resolveDocument?: (payload: Record<string, unknown>) => Promise<Document | null>;
-}): Promise<{ processed: number; extracted: number; failed: number }> {
+}): Promise<{ processed: number; extracted: number; failed: number; skipped: number }> {
   if (!isArchivePipelineEnabled()) {
-    return { processed: 0, extracted: 0, failed: 0 };
+    return { processed: 0, extracted: 0, failed: 0, skipped: 0 };
   }
 
   const batch = await claimOutboxBatch(options?.limit ?? 50);
   const extractEvents = batch.filter((e) => e.event_type === "extract_text");
   let extracted = 0;
   let failed = 0;
+  let skipped = 0;
 
-  const { enrichDocumentWithResourceText } = await import(
-    "@/lib/sources/tweede-kamer-resource"
-  );
   const resolve = options?.resolveDocument ?? defaultResolveDocument;
   const enrichedBatch: Document[] = [];
 
@@ -83,14 +135,26 @@ export async function processExtractOutbox(options?: {
         failed += 1;
         continue;
       }
-      const enriched = await enrichDocumentWithResourceText(doc, {
-        archiveMode: true,
-      });
-      if (enriched.metadata.resourceProcessedAt) {
+      const before = doc;
+      const enriched = await enrichDocumentForArchive(doc);
+      if (extractSucceeded(enriched, before)) {
         extracted += 1;
         enrichedBatch.push(enriched);
+        await completeOutbox(event.id, true);
+      } else if (
+        isPermanentExtractSkip(enriched.metadata, hasNoExtractableAsset(before))
+      ) {
+        // Nothing to fetch / permanent failure — mark done so we don't spin forever.
+        // Persist failure flags so UI/health can see resourceExtracted=false.
+        if (enriched.metadata !== before.metadata) {
+          enrichedBatch.push(enriched);
+        }
+        skipped += 1;
+        await completeOutbox(event.id, true);
+      } else {
+        failed += 1;
+        await completeOutbox(event.id, false, extractFailureReason(enriched));
       }
-      await completeOutbox(event.id, true);
     } catch (error) {
       failed += 1;
       await completeOutbox(
@@ -105,7 +169,7 @@ export async function processExtractOutbox(options?: {
     await persistDocumentsToSupabase(enrichedBatch);
   }
 
-  return { processed: extractEvents.length, extracted, failed };
+  return { processed: extractEvents.length, extracted, failed, skipped };
 }
 
 /**
@@ -118,9 +182,12 @@ export async function enrichDocumentsPreview(
 ): Promise<Document[]> {
   const candidates = documents.filter(
     (doc) =>
-      doc.source === "tweede_kamer" &&
-      typeof doc.metadata.contentType === "string" &&
-      !doc.metadata.resourceProcessedAt,
+      (doc.source === "tweede_kamer" &&
+        typeof doc.metadata.contentType === "string" &&
+        !doc.metadata.resourceProcessedAt) ||
+      ((doc.source === "officiele_bekendmakingen" || doc.source === "bwb") &&
+        !doc.metadata.textExtractedAt &&
+        !doc.metadata.resourceProcessedAt),
   );
   if (candidates.length === 0) return documents;
 
@@ -130,9 +197,10 @@ export async function enrichDocumentsPreview(
   const targets = candidates.slice(0, cap);
   const enrichedById = new Map<string, Document>();
   for (const target of targets) {
-    const enriched = await enrichDocumentWithResourceText(target, {
-      archiveMode: false,
-    });
+    const enriched =
+      target.source === "tweede_kamer"
+        ? await enrichDocumentWithResourceText(target, { archiveMode: false })
+        : await enrichKoopDocumentWithText(target, { archiveMode: false });
     enrichedById.set(target.id, enriched);
   }
   return documents.map((doc) => enrichedById.get(doc.id) ?? doc);

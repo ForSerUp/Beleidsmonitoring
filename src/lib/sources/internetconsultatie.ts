@@ -60,13 +60,14 @@ function normalizeConsultatie(item: IcConsultatie): Document {
     modifiedAt: toIsoDate(item.einddatum ?? item.startdatum),
     organisation: org,
     author: departments.join(", ") || null,
-    summary: `Open consultatie${departments.length ? ` (${departments.join(", ")})` : ""}. Sluitingsdatum: ${item.einddatum ?? "onbekend"}.`,
+    summary: `Open consultatie${departments.length ? ` (${departments.join(", ")})` : ""}. Sluitingsdatum: ${item.einddatum ?? "onbekend"}. Alleen open consultaties worden gesynchroniseerd.`,
     bodyText: [
       title,
       departments.join(", "),
       `Start: ${item.startdatum ?? "?"}`,
       `Einde: ${item.einddatum ?? "?"}`,
       "internetconsultatie",
+      "open consultatie",
     ]
       .filter(Boolean)
       .join(". "),
@@ -79,6 +80,8 @@ function normalizeConsultatie(item: IcConsultatie): Document {
       startdatum: item.startdatum ?? null,
       einddatum: item.einddatum ?? null,
       departementen: departments.join(", "),
+      coverageNote: "Alleen open consultaties — geen gesloten historiek",
+      openOnly: true,
     },
     createdAt: new Date().toISOString(),
   };
@@ -86,7 +89,7 @@ function normalizeConsultatie(item: IcConsultatie): Document {
 
 export const internetconsultatieAdapter: DocumentSourceAdapter = {
   id: "internetconsultatie" satisfies DocumentSource,
-  name: "Internetconsultatie",
+  name: "Internetconsultatie (alleen open)",
 
   async fetchDocuments() {
     lastStatus = "syncing";
@@ -130,12 +133,16 @@ export const internetconsultatieAdapter: DocumentSourceAdapter = {
   getStatus() {
     return {
       id: "internetconsultatie",
-      name: "Internetconsultatie",
+      name: "Internetconsultatie (alleen open)",
       status: lastStatus,
       lastSyncedAt: lastSync,
       documentCount: lastCount,
       errorMessage: lastError,
       enabled: true,
+      connectionNote:
+        "Alleen open consultaties via REST — geen gesloten historiek of bijlagen.",
+      accessMethod: "rest",
+      reliability: "partial",
     };
   },
 };

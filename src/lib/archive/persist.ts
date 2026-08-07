@@ -196,22 +196,43 @@ export async function enqueueOutbox(
   eventType: "extract_text" | "index_fts" | "download_asset" | "reconcile",
   payload: Record<string, unknown>,
 ): Promise<string | null> {
+  const ids = await enqueueOutboxBatch([{ eventType, payload }]);
+  return ids[0] ?? null;
+}
+
+/** Bulk-insert outbox events (avoids N round-trips after large OEP/BWB pages). */
+export async function enqueueOutboxBatch(
+  events: Array<{
+    eventType: "extract_text" | "index_fts" | "download_asset" | "reconcile";
+    payload: Record<string, unknown>;
+  }>,
+): Promise<string[]> {
   const supabase = clientOrNull();
-  if (!supabase) return null;
-  const { data, error } = await supabase
-    .from("bm_outbox_events")
-    .insert({
-      event_type: eventType,
-      payload,
-      status: "pending",
-    })
-    .select("id")
-    .maybeSingle();
-  if (error) {
-    console.warn("[archive] enqueueOutbox:", error.message);
-    return null;
+  if (!supabase || events.length === 0) return [];
+
+  const OUTBOX_INSERT_CHUNK = 100;
+  const ids: string[] = [];
+  for (let i = 0; i < events.length; i += OUTBOX_INSERT_CHUNK) {
+    const slice = events.slice(i, i + OUTBOX_INSERT_CHUNK);
+    const { data, error } = await supabase
+      .from("bm_outbox_events")
+      .insert(
+        slice.map((event) => ({
+          event_type: event.eventType,
+          payload: event.payload,
+          status: "pending",
+        })),
+      )
+      .select("id");
+    if (error) {
+      console.warn("[archive] enqueueOutboxBatch:", error.message);
+      break;
+    }
+    for (const row of data ?? []) {
+      ids.push(row.id as string);
+    }
   }
-  return (data as { id: string } | null)?.id ?? null;
+  return ids;
 }
 
 export async function claimOutboxBatch(
@@ -219,24 +240,48 @@ export async function claimOutboxBatch(
 ): Promise<Array<{ id: string; event_type: string; payload: Record<string, unknown>; attempts: number }>> {
   const supabase = clientOrNull();
   if (!supabase) return [];
+
+  const { data, error } = await supabase.rpc("bm_claim_outbox_batch", {
+    claim_limit: limit,
+  });
+
+  if (!error && data?.length) {
+    return (data as Array<{
+      id: string;
+      event_type: string;
+      payload: Record<string, unknown>;
+      attempts: number;
+    }>).map((row) => ({
+      id: row.id,
+      event_type: row.event_type,
+      payload: row.payload ?? {},
+      attempts: row.attempts ?? 0,
+    }));
+  }
+
+  if (error && !error.message.includes("bm_claim_outbox_batch")) {
+    console.warn("[archive] claimOutboxBatch rpc:", error.message);
+  }
+
+  // Fallback when migration 006 is not applied yet (single-worker only).
   const now = new Date().toISOString();
-  const { data, error } = await supabase
+  const { data: legacy, error: legacyError } = await supabase
     .from("bm_outbox_events")
     .select("id, event_type, payload, attempts")
     .eq("status", "pending")
     .lte("available_at", now)
     .order("created_at", { ascending: true })
     .limit(limit);
-  if (error || !data?.length) {
-    if (error) console.warn("[archive] claimOutboxBatch:", error.message);
+  if (legacyError || !legacy?.length) {
+    if (legacyError) console.warn("[archive] claimOutboxBatch:", legacyError.message);
     return [];
   }
-  const ids = data.map((d) => d.id as string);
+  const ids = legacy.map((d) => d.id as string);
   await supabase
     .from("bm_outbox_events")
     .update({ status: "processing", updated_at: now })
     .in("id", ids);
-  return data as Array<{
+  return legacy as Array<{
     id: string;
     event_type: string;
     payload: Record<string, unknown>;
@@ -276,4 +321,132 @@ export async function completeOutbox(
       updated_at: new Date().toISOString(),
     })
     .eq("id", id);
+}
+
+/**
+ * Dual-write NL cross-walk identifiers onto an existing document version.
+ * Safe no-op when archive pipeline is off or version id is missing.
+ * Does not merge documents — only stores lookup keys for linking.
+ */
+export async function persistDocumentIdentifiers(input: {
+  documentVersionId: string;
+  identifiers: Array<{ idType: string; idValue: string }>;
+}): Promise<number> {
+  const supabase = clientOrNull();
+  if (!supabase || !input.documentVersionId || input.identifiers.length === 0) {
+    return 0;
+  }
+  const rows = input.identifiers
+    .filter((id) => id.idType.trim() && id.idValue.trim())
+    .map((id) => ({
+      document_version_id: input.documentVersionId,
+      id_type: id.idType.trim(),
+      id_value: id.idValue.trim(),
+    }));
+  if (rows.length === 0) return 0;
+  const { data, error } = await supabase
+    .from("bm_document_identifiers")
+    .upsert(rows, {
+      onConflict: "id_type,id_value,document_version_id",
+      ignoreDuplicates: true,
+    })
+    .select("id");
+  if (error) {
+    console.warn("[archive] persistDocumentIdentifiers:", error.message);
+    return 0;
+  }
+  return data?.length ?? 0;
+}
+
+/**
+ * Ensure an active archive version row exists, then dual-write identifiers.
+ * Idempotent on (source_id, external_id, version_ordinal=1). Failures are
+ * logged and never throw — catalog persist must stay successful.
+ */
+export async function persistDocumentVersionWithIdentifiers(input: {
+  documentId?: string | null;
+  sourceId: string;
+  externalId: string;
+  title: string;
+  summary?: string;
+  publishedAt?: string | null;
+  modifiedAt?: string | null;
+  sourceUrl?: string | null;
+  normalised?: Record<string, unknown>;
+  identifiers: Array<{ idType: string; idValue: string }>;
+}): Promise<{ versionId: string | null; identifiersWritten: number }> {
+  const supabase = clientOrNull();
+  if (!supabase || !input.sourceId || !input.externalId) {
+    return { versionId: null, identifiersWritten: 0 };
+  }
+
+  const { data: existing, error: lookupError } = await supabase
+    .from("bm_document_versions")
+    .select("id")
+    .eq("source_id", input.sourceId)
+    .eq("external_id", input.externalId)
+    .eq("is_active", true)
+    .order("version_ordinal", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (lookupError) {
+    console.warn(
+      "[archive] persistDocumentVersionWithIdentifiers lookup:",
+      lookupError.message,
+    );
+    return { versionId: null, identifiersWritten: 0 };
+  }
+
+  let versionId = (existing as { id?: string } | null)?.id ?? null;
+
+  if (!versionId) {
+    const { data: inserted, error: insertError } = await supabase
+      .from("bm_document_versions")
+      .upsert(
+        {
+          document_id: input.documentId ?? null,
+          source_id: input.sourceId,
+          external_id: input.externalId,
+          version_ordinal: 1,
+          title: input.title || input.externalId,
+          summary: input.summary ?? "",
+          published_at: input.publishedAt ?? null,
+          modified_at: input.modifiedAt ?? null,
+          source_url: input.sourceUrl ?? null,
+          normalised: input.normalised ?? {},
+          is_active: true,
+          is_tombstone: false,
+        },
+        { onConflict: "source_id,external_id,version_ordinal" },
+      )
+      .select("id")
+      .maybeSingle();
+
+    if (insertError) {
+      console.warn(
+        "[archive] persistDocumentVersionWithIdentifiers insert:",
+        insertError.message,
+      );
+      return { versionId: null, identifiersWritten: 0 };
+    }
+    versionId = (inserted as { id?: string } | null)?.id ?? null;
+  } else if (input.documentId) {
+    // Best-effort link to bm_documents UUID when version pre-existed.
+    await supabase
+      .from("bm_document_versions")
+      .update({ document_id: input.documentId })
+      .eq("id", versionId)
+      .is("document_id", null);
+  }
+
+  if (!versionId || input.identifiers.length === 0) {
+    return { versionId, identifiersWritten: 0 };
+  }
+
+  const identifiersWritten = await persistDocumentIdentifiers({
+    documentVersionId: versionId,
+    identifiers: input.identifiers,
+  });
+  return { versionId, identifiersWritten };
 }

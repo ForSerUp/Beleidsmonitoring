@@ -1,6 +1,6 @@
 # Europese databronnen — implementatiestatus
 
-**Versie:** 2026-08-07 (FASE E harden + bronfix)  
+**Versie:** 2026-08-07 (P0.1 sync-diepte)  
 **Doel:** Live EU-documenten uit officiële machine-readable bronnen.
 
 ## Snel starten
@@ -9,9 +9,55 @@
 2. **`/admin/sources`** → tab **Europese Unie** → **Alle EU-bronnen sync**
 3. **`/monitoring/eu`** — documenten verschijnen na sync
 
-Optioneel historisch: stel `EU_HISTORY_YEARS=5` in `.env` en klik **Historische sync** (max 5 pagina’s/bron).
+Optioneel historisch: stel `EU_HISTORY_YEARS=5` in `.env` en klik **Historische sync**.
 
-**Verify (2026-08-07):** `npm run test:eu-identifiers`; `npm run probe:eu-sources -- priority` (read-only, geen DB-writes).
+**Verify:**
+
+```bash
+npm run test:eu-identifiers
+npm run test:eu-sync-depth
+npm run test:ep-parliamentary-questions
+npm run probe:eu-sources -- priority
+npm run probe:ep-parliamentary-questions
+# optioneel multi-page read-only (max 5 in probe):
+npm run probe:eu-sources -- have_your_say --pages=3
+# bounded depth canary (1 bron, in-memory; geen NL archive):
+npm run eu:depth-sync -- --source=have_your_say --dry-run
+npm run eu:depth-sync -- --priority --historical --dry-run
+```
+
+---
+
+## Sync-diepte (P0.1)
+
+Bounded multi-page sync — **geen** onbeperkte backfill, **geen** NL archive-workers.
+
+| Tier | Bronnen | Interactive | Historical |
+|------|---------|-------------|------------|
+| **priority** | `have_your_say`, `eur_lex`, `cellar`, `ep_open_data`, `ep_legislative_observatory` | **15** | **20** |
+| **standard** | `official_journal`, `commission_work_programme`, `delegated_acts_register` | **10** | **12** |
+| **proxy** | `council_register`, `comitology_register` | **3** | **5** |
+
+| Env | Default | Rol |
+|-----|---------|-----|
+| `EU_HISTORY_YEARS` | `2` | Lookback voor `{ historical: true }` |
+| `EU_SYNC_INTERACTIVE_MAX_PAGES` | `15` | Ceiling voor routine sync |
+| `EU_SYNC_HISTORICAL_MAX_PAGES` | `20` | Ceiling voor historische sync |
+| `EU_SYNC_PROXY_MAX_PAGES` | `3` | Extra clamp voor proxy-tier |
+| `EU_SYNC_HARD_MAX_PAGES` | `20` (max 40) | Absolute hard cap per request |
+
+**Gedrag:**
+
+- Incremental `{ since }` alleen → **1 pagina** (dagelijkse watermark).
+- Cold / admin sync zonder `since` → tier-budget (priority 15).
+- Historische sync → historical tier (priority 20).
+- Explicit `maxPages` in API/script wint, maar blijft hard-capped.
+- `page` = 1-based startpagina voor checkpoint-resume.
+- Early-stop alleen bij **lege** pagina (niet bij korte gefilterde pagina’s).
+
+**Depth script** (`npm run eu:depth-sync`): één bron tegelijk, optioneel `--resume` via `tmp/eu-depth-checkpoints.json` (lokaal, niet NL archive-checkpoints).
+
+API: `POST /api/sources/sync` met `{ "sourceId": "have_your_say", "historical": true, "maxPages": 10, "page": 1 }`.
 
 ---
 
@@ -24,7 +70,7 @@ Optioneel historisch: stel `EU_HISTORY_YEARS=5` in `.env` en klik **Historische 
 | EUR-Lex | `eur_lex` | Cellar SPARQL | high | Cellar ~2000+ |
 | Cellar | `cellar` | Cellar SPARQL | high | Cellar ~2000+ |
 | EP Legislative Observatory | `ep_legislative_observatory` | EP Open Data `/procedures` | medium | EP data ~1972+ (jaarfilter) |
-| EP Open Data | `ep_open_data` | EP Open Data v2 | high | ~2000+ (jaarfilter) |
+| EP Open Data | `ep_open_data` | EP Open Data v2 (incl. `/parliamentary-questions`) | high | ~2000+ (jaarfilter) |
 | Council Public Register | `council_register` | Cellar NOTE-proxy | **partial** | beperkt |
 | Delegated Acts Register | `delegated_acts_register` | Cellar SPARQL (DELEG) | medium | ~2017+ (regdel) |
 | Comitology Register | `comitology_register` | Cellar SPARQL (IMPL) | **partial** | beperkt |
@@ -66,9 +112,10 @@ Nog **niet** gebouwd. Voorbereiding:
 | Mechanisme | Beschrijving |
 |------------|--------------|
 | `EU_HISTORY_YEARS=5` | Admin-knop “Historische sync” gebruikt 5 jaar terug |
-| POST `{ "sourceId": "all_eu", "historical": true }` | Zelfde via API |
+| POST `{ "sourceId": "all_eu", "historical": true }` | Zelfde via API (tier page budgets) |
 | POST `{ "since": "2020-01-01" }` | Expliciete startdatum |
-| `maxPages` | Max 5 pagina’s per bron (veiligheidscap) |
+| POST `{ "maxPages": 10, "page": 3 }` | Bounded page window + checkpoint start |
+| Hard cap | `EU_SYNC_HARD_MAX_PAGES` (default 20, max 40) |
 
 Kwaliteitsfilters blijven actief: SIG-titels, UUID-only, geen identifier → reject. Historische Cellar-queries vereisen titel of CELEX.
 
@@ -85,8 +132,12 @@ Kwaliteitsfilters blijven actief: SIG-titels, UUID-only, geen identifier → rej
 
 ## Implementatiebestanden
 
-- `src/lib/sources/eu-adapters.ts` — registry + sync
-- `src/lib/eu/history-config.ts` — historisch venster
+- `src/lib/sources/eu-adapters.ts` — registry + multi-page sync
+- `src/lib/eu/history-config.ts` — venster + tier page budgets
+- `src/lib/sources/eu/ep-open-data.ts` — EP feeds incl. parlementaire vragen (written/oral)
+- `scripts/run-eu-depth-sync.mts` — bounded depth canary / resume
+- `scripts/test-eu-sync-depth.mts` — offline depth-config tests
+- `scripts/test-ep-parliamentary-questions.mts` — offline PQ normalisatie
 - `src/lib/eu/timeline-ai.ts` — grounded AI-tijdlijn
 - `src/lib/sources/eu/*.ts` — per-bron adapters
 - `src/app/api/eu/timeline/enrich/route.ts`

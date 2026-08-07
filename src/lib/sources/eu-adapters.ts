@@ -19,6 +19,7 @@ import { processEuSyncDocuments } from "@/lib/eu/dossier-service";
 import { recordEuSourceSyncStats } from "@/lib/eu/sync-stats";
 import {
   resolveEuFetchPages,
+  resolveEuStartPage,
   resolveEuSyncDateFrom,
   type EuSyncWindowOptions,
 } from "@/lib/eu/history-config";
@@ -134,20 +135,28 @@ async function fetchAdapterPages(
   options?: EuSyncWindowOptions,
 ): Promise<Document[]> {
   // Mirror NL interactive sync: multi-page by default; incremental `since` stays 1 page.
-  const maxPages = resolveEuFetchPages(options);
-  const dateFrom = resolveEuSyncDateFrom(options);
+  // Per-source tiers: priority (HYS/Cellar/EP) deeper than proxy (council/comitology).
+  const window: EuSyncWindowOptions = {
+    ...options,
+    sourceId: options?.sourceId ?? adapter.id,
+  };
+  const maxPages = resolveEuFetchPages(window);
+  const startPage = resolveEuStartPage(window);
+  const dateFrom = resolveEuSyncDateFrom(window);
   const all: Document[] = [];
 
-  for (let page = 1; page <= maxPages; page += 1) {
+  for (let i = 0; i < maxPages; i += 1) {
+    const page = startPage + i;
     const batch = await adapter.fetchDocuments({
-      ...options,
+      ...window,
       page,
       dateFrom,
     });
     all.push(...batch);
-    // Empty / short page is a weak end signal (same idea as NL batch < 100).
+    // Only stop on empty page. Do NOT stop on short pages: adapters often
+    // date-filter after fetch (HYS), so a filtered page of <15 does not mean
+    // later offsets are exhausted.
     if (batch.length === 0) break;
-    if (batch.length < 15 && page < maxPages) break;
   }
 
   return all;
@@ -168,7 +177,10 @@ export async function syncEuSource(
     );
   }
 
-  const fetched = await fetchAdapterPages(adapter, options);
+  const fetched = await fetchAdapterPages(adapter, {
+    ...options,
+    sourceId: sourceId,
+  });
 
   const { accepted, rejected } = filterEuDocuments(fetched);
   const existingDocuments = getEuDocuments();

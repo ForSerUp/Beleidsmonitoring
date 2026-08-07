@@ -23,19 +23,32 @@ const SORT_LABELS: Record<SortOption, string> = {
 export function ResultsToolbar({
   visible,
   total,
+  indexTotal,
   onSaveMonitor,
 }: {
   visible: number;
   total: number;
+  indexTotal?: number | null;
   onSaveMonitor: () => void;
 }) {
   const sort = useDashboardStore((s) => s.sort);
   const setSort = useDashboardStore((s) => s.setSort);
 
+  const showIndexTotal =
+    typeof indexTotal === "number" && indexTotal > total && indexTotal > 0;
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="text-sm text-slate-500">
-        {visible === total ? (
+        {showIndexTotal ? (
+          <>
+            <span className="font-semibold text-slate-900">
+              {formatNumber(total)}
+            </span>
+            <span className="mx-1 text-slate-300">/</span>
+            {formatNumber(indexTotal)} resultaten
+          </>
+        ) : visible === total ? (
           <>
             <span className="font-semibold text-slate-900">
               {formatNumber(total)}

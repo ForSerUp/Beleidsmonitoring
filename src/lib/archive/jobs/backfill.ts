@@ -15,6 +15,37 @@ import {
 } from "@/lib/archive/config";
 import type { ArchiveRunCounters, SourcePage } from "@/lib/archive/types";
 import type { Document } from "@/lib/types";
+import {
+  bodyLooksSubstantive,
+  extractLooksSuccessful,
+} from "@/lib/archive/text-quality";
+
+/** Documents that should get an extract_text outbox event after persist. */
+export function documentNeedsTextExtract(doc: Document): boolean {
+  if (extractLooksSuccessful(doc.metadata, doc.bodyText)) return false;
+  if (doc.metadata.resourceExtracted === true) return false;
+  // Permanent failure already recorded — do not re-enqueue forever.
+  if (
+    doc.metadata.resourceExtracted === false &&
+    (doc.metadata.resourceProcessedAt || doc.metadata.textExtractedAt)
+  ) {
+    return false;
+  }
+  if (
+    bodyLooksSubstantive(doc.bodyText) &&
+    (doc.metadata.resourceProcessedAt || doc.metadata.textExtractedAt)
+  ) {
+    return false;
+  }
+
+  return (
+    (doc.source === "tweede_kamer" && Boolean(doc.metadata.contentType)) ||
+    doc.source === "officiele_bekendmakingen" ||
+    doc.source === "bwb" ||
+    doc.source === "rijksoverheid" ||
+    doc.source === "eerste_kamer"
+  );
+}
 
 export type BackfillJobInput = {
   sourceId: string;
@@ -58,10 +89,13 @@ export async function runBackfillBatch(
   const mode = input.mode ?? "backfill";
   // Dated windows get their own checkpoint so SyncFeed skiptokens don't
   // collide with OData page cursors (and so canaries can resume cleanly).
+  // `backfill-b2` = date-bounded OEP/BWB queries (upper dateTo). Old
+  // `backfill:from:to` cursors pointed into unbounded result sets and must
+  // not be reused — checkpoints are preserved, not deleted.
   const streamKey =
     input.streamKey ??
     (mode === "backfill" && (input.dateFrom || input.dateTo)
-      ? `backfill:${input.dateFrom ?? ""}:${input.dateTo ?? ""}`
+      ? `backfill-b2:${input.dateFrom ?? ""}:${input.dateTo ?? ""}`
       : mode === "backfill"
         ? "backfill"
         : "default");
@@ -144,17 +178,8 @@ export async function runBackfillBatch(
           })),
         });
         counters.rawStored = (counters.rawStored ?? 0) + stored;
-
-        for (const doc of documents) {
-          if (doc.source === "tweede_kamer" && doc.metadata.contentType) {
-            await enqueueOutbox("extract_text", {
-              documentId: doc.id,
-              externalId: doc.externalId,
-              sourceId: input.sourceId,
-            });
-            counters.assetsQueued = (counters.assetsQueued ?? 0) + 1;
-          }
-        }
+        // extract_text is enqueued in executeArchiveBackfill AFTER
+        // persistDocumentsToSupabase so OEP/BWB resolve can find bm_documents.
       }
 
       hasMore = page.hasMore;

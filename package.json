@@ -18,7 +18,11 @@
     "test:nl-search": "npx tsx scripts/test-nl-search-regression.mts",
     "test:nl-dedup": "npx tsx scripts/test-nl-dedup.mts",
     "test:eu-identifiers": "npx tsx scripts/test-eu-identifiers.mts",
+    "test:eu-sync-depth": "npx tsx scripts/test-eu-sync-depth.mts",
+    "test:ep-parliamentary-questions": "npx tsx scripts/test-ep-parliamentary-questions.mts",
     "probe:eu-sources": "npx tsx scripts/probe-eu-sources.mts",
+    "probe:ep-parliamentary-questions": "npx tsx scripts/probe-ep-parliamentary-questions.mts",
+    "eu:depth-sync": "npx tsx scripts/run-eu-depth-sync.mts",
     "probe:fts-overload": "npx tsx scripts/probe-fts-overload.mts"
   },
   "dependencies": {

@@ -48,6 +48,77 @@ function remapIdList(ids: string[], map: Map<string, string>): string[] {
  * freshly-fetched documents for the in-memory catalog even if persistence
  * fails (e.g. migration not applied yet, or user not authenticated).
  */
+/**
+ * Keep PostgREST/Postgres statements under statement_timeout on large catalogs.
+ * Generated `search_vector` (dutch) + GIN makes even moderate upserts expensive;
+ * 75 still timed out under OEP pageBudget=5 — prefer 40 with half-chunk retry.
+ */
+const DOCUMENT_UPSERT_CHUNK = 40;
+const TOPIC_UPSERT_CHUNK = 150;
+const UPSERT_TIMEOUT_MIN_CHUNK = 10;
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function isStatementTimeout(message: string | undefined): boolean {
+  if (!message) return false;
+  const m = message.toLowerCase();
+  return (
+    m.includes("statement timeout") ||
+    m.includes("canceling statement") ||
+    m.includes("57014")
+  );
+}
+
+type DocUpsertRow = { id: string; source: string; external_id: string };
+
+async function upsertDocumentChunkWithRetry(
+  supabase: SupabaseClient,
+  rowChunk: Record<string, unknown>[],
+): Promise<{ ok: true; rows: DocUpsertRow[] } | { ok: false; error: string }> {
+  const { data, error } = await supabase
+    .from("bm_documents")
+    .upsert(rowChunk, { onConflict: "source,external_id" })
+    .select("id, source, external_id");
+
+  if (!error) {
+    return {
+      ok: true,
+      rows: (data ?? []).map((row) => ({
+        id: row.id as string,
+        source: row.source as string,
+        external_id: row.external_id as string,
+      })),
+    };
+  }
+
+  if (
+    !isStatementTimeout(error.message) ||
+    rowChunk.length <= UPSERT_TIMEOUT_MIN_CHUNK
+  ) {
+    return { ok: false, error: error.message };
+  }
+
+  const mid = Math.ceil(rowChunk.length / 2);
+  const left = await upsertDocumentChunkWithRetry(
+    supabase,
+    rowChunk.slice(0, mid),
+  );
+  if (!left.ok) return left;
+  const right = await upsertDocumentChunkWithRetry(
+    supabase,
+    rowChunk.slice(mid),
+  );
+  if (!right.ok) return right;
+  return { ok: true, rows: [...left.rows, ...right.rows] };
+}
+
 export async function persistDocumentsToSupabase(
   documents: Document[],
 ): Promise<PersistResult> {
@@ -55,28 +126,41 @@ export async function persistDocumentsToSupabase(
 
   try {
     const supabase = await getPersistClient();
+    // Postgres rejects upserts that touch the same conflict key twice in one
+    // statement (common when BWB/OEP pages contain duplicate identifiers).
+    // Keep the last occurrence per (source, externalId).
+    const dedupedBySourceKey = new Map<string, Document>();
+    for (const doc of documents) {
+      dedupedBySourceKey.set(`${doc.source}:${doc.externalId}`, doc);
+    }
+    const uniqueDocuments = [...dedupedBySourceKey.values()];
+
     // `document.id` is a stable synthetic key (e.g. "tk-...") from the
     // source adapters, not a uuid — let Postgres generate the real id and
     // resolve on the (source, external_id) unique constraint instead.
-    const rows = documents.map((doc) => {
+    const rows = uniqueDocuments.map((doc) => {
       const { id: _clientId, ...row } = documentToRow(doc);
       void _clientId;
       return row;
     });
 
-    const { data: upserted, error } = await supabase
-      .from("bm_documents")
-      .upsert(rows, { onConflict: "source,external_id" })
-      .select("id, source, external_id");
-
-    if (error) {
-      return { ok: false, persisted: 0, error: error.message };
+    const upserted: DocUpsertRow[] = [];
+    for (const rowChunk of chunkArray(rows, DOCUMENT_UPSERT_CHUNK)) {
+      const result = await upsertDocumentChunkWithRetry(supabase, rowChunk);
+      if (!result.ok) {
+        return {
+          ok: false,
+          persisted: upserted.length,
+          error: result.error,
+        };
+      }
+      upserted.push(...result.rows);
     }
 
     const documentIdBySourceKey = new Map(
-      (upserted ?? []).map((row) => [
+      upserted.map((row) => [
         `${row.source}:${row.external_id}`,
-        row.id as string,
+        row.id,
       ]),
     );
     const documentIdByClientId = new Map<string, string>();
@@ -87,12 +171,23 @@ export async function persistDocumentsToSupabase(
 
     const documentIds = [...documentIdBySourceKey.values()];
     if (documentIds.length > 0) {
-      await supabase
-        .from("bm_document_topics")
-        .delete()
-        .in("document_id", documentIds);
+      for (const idChunk of chunkArray(documentIds, DOCUMENT_UPSERT_CHUNK)) {
+        const { error: deleteError } = await supabase
+          .from("bm_document_topics")
+          .delete()
+          .in("document_id", idChunk);
+        if (deleteError) {
+          return {
+            ok: false,
+            persisted: documentIds.length,
+            error: deleteError.message,
+            documentIdByClientId,
+            documentIdBySourceKey,
+          };
+        }
+      }
 
-      const topicRows = documents.flatMap((doc) => {
+      const topicRows = uniqueDocuments.flatMap((doc) => {
         const documentId = documentIdBySourceKey.get(
           `${doc.source}:${doc.externalId}`,
         );
@@ -100,10 +195,10 @@ export async function persistDocumentsToSupabase(
         return doc.topics.map((topic) => ({ document_id: documentId, topic }));
       });
 
-      if (topicRows.length > 0) {
+      for (const topicChunk of chunkArray(topicRows, TOPIC_UPSERT_CHUNK)) {
         const { error: topicsError } = await supabase
           .from("bm_document_topics")
-          .upsert(topicRows, { onConflict: "document_id,topic" });
+          .upsert(topicChunk, { onConflict: "document_id,topic" });
         if (topicsError) {
           return {
             ok: false,

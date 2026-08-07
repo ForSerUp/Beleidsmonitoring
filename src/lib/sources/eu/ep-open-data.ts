@@ -17,6 +17,7 @@ import {
   extractEpRapporteur,
   extractProcedureIdFromEpRow,
   fetchEpOpenData,
+  isEpParliamentaryQuestionWorkType,
   mapEpProcessTypeToProcedureType,
   mapEpWorkTypeToDocumentType,
   type EpOpenDataRow,
@@ -28,30 +29,51 @@ const syncState = {
   lastError: null as string | null,
 };
 
-const EP_DOC_ENDPOINTS = [
-  "committee-documents",
-  "plenary-documents",
-  "adopted-texts",
+/**
+ * EP Open Data document feeds.
+ * Parliamentary questions use work-type filters so written/oral both appear
+ * within the first sync pages (unfiltered lists are written-heavy).
+ */
+const EP_DOC_FEEDS = [
+  { endpoint: "committee-documents", feedKey: "committee-documents" },
+  { endpoint: "plenary-documents", feedKey: "plenary-documents" },
+  { endpoint: "adopted-texts", feedKey: "adopted-texts" },
+  {
+    endpoint: "parliamentary-questions",
+    workType: "QUESTION_WRITTEN",
+    feedKey: "parliamentary-questions-written",
+  },
+  {
+    endpoint: "parliamentary-questions",
+    workType: "QUESTION_ORAL",
+    feedKey: "parliamentary-questions-oral",
+  },
 ] as const;
 
-/** Per endpoint × year page size (raised toward NL-scale coverage). */
+type EpDocFeed = (typeof EP_DOC_FEEDS)[number];
+
+/** Per feed × year page size (raised toward NL-scale coverage). */
 const EP_DOC_PAGE_SIZE = 50;
 
-function normalizeEpDocument(
-  row: EpOpenDataRow,
-  endpoint: (typeof EP_DOC_ENDPOINTS)[number],
-): Document {
+function normalizeEpDocument(row: EpOpenDataRow, feed: EpDocFeed): Document {
   const identifier = row.identifier ?? row.id ?? "unknown";
   const { title, titleNl, titleEn } = epTitlesFromRow(row);
   const publishedAt = toIsoDate(row.document_date ?? new Date().toISOString());
   const documentType = mapEpWorkTypeToDocumentType(row.work_type) as EuDocumentType;
+  const isQuestion =
+    isEpParliamentaryQuestionWorkType(row.work_type) ||
+    documentType === "written_question" ||
+    documentType === "oral_question";
   const procedureId = extractProcedureIdFromEpRow(row);
   const comNumber = extractComNumberFromEpRow(row);
   const committeeCode = extractEpCommittee(row);
   const rapporteur = extractEpRapporteur(row);
   const { pdfUrl, docxUrl, htmlUrl } = extractEpAttachmentUrls(row);
-  const publicLabel = typeof row.label === "string" ? row.label : identifier;
+  const publicLabel =
+    (typeof row.epNumber === "string" && row.epNumber.trim()) ||
+    (typeof row.label === "string" ? row.label : identifier);
   // Prefer DOCX for Mammoth HTML preview (NL parity), then native HTML, then PDF.
+  // Note: many PQ files live under distribution/reds_* (skipped as unreliable).
   const contentType = docxUrl
     ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     : htmlUrl
@@ -73,7 +95,7 @@ function normalizeEpDocument(
     organisation: "Europees Parlement",
     author: "Europees Parlement",
     summary: titleNl && titleEn && titleEn !== titleNl ? titleEn : title,
-    bodyText: [title, titleNl, titleEn, row.work_type, endpoint, procedureId, comNumber]
+    bodyText: [title, titleNl, titleEn, row.work_type, feed.feedKey, procedureId, comNumber]
       .filter(Boolean)
       .join(". "),
     sourceUrl: htmlUrl
@@ -87,12 +109,14 @@ function normalizeEpDocument(
     committee: (committeeCode as EpCommittee) ?? null,
     rapporteur,
     metadata: {
-      epEndpoint: endpoint,
+      epEndpoint: feed.endpoint,
+      epFeed: feed.feedKey,
       workType: row.work_type ?? null,
       epUri: row.id ?? null,
       epNumber: row.epNumber ?? null,
       liveSource: true,
       accessMethod: "ep_open_data",
+      ...(isQuestion ? { epQuestionType: documentType } : {}),
       ...(pdfUrl ? { pdfUrl } : {}),
       ...(docxUrl ? { docxUrl } : {}),
       ...(htmlUrl ? { htmlUrl } : {}),
@@ -105,11 +129,10 @@ function normalizeEpDocument(
     epDocumentNumber: publicLabel,
     procedureId: procedureId ?? undefined,
     comNumber: comNumber ?? undefined,
-    legislativeStage:
-      endpoint === "plenary-documents" || endpoint === "adopted-texts"
-        ? "european_parliament"
-        : "european_parliament",
-    procedureType: mapEpProcessTypeToProcedureType(row.process_type, procedureId),
+    legislativeStage: "european_parliament",
+    procedureType: isQuestion
+      ? "non_legislative_procedure"
+      : mapEpProcessTypeToProcedureType(row.process_type, procedureId),
     accessStatus: "public",
     euStatus: "in_progress",
   };
@@ -130,25 +153,31 @@ export async function fetchEpOpenDataDocuments(options?: {
     const limit = EP_DOC_PAGE_SIZE;
     const offset = (page - 1) * limit;
 
-    const listRows: Array<{ row: EpOpenDataRow; endpoint: (typeof EP_DOC_ENDPOINTS)[number] }> =
-      [];
+    const listRows: Array<{ row: EpOpenDataRow; feed: EpDocFeed }> = [];
     const seen = new Set<string>();
 
     for (const year of years) {
-      for (const endpoint of EP_DOC_ENDPOINTS) {
-        const rows = await fetchEpOpenData(endpoint, { year, limit, offset });
+      for (const feed of EP_DOC_FEEDS) {
+        const rows = await fetchEpOpenData(feed.endpoint, {
+          year,
+          limit,
+          offset,
+          ...("workType" in feed && feed.workType
+            ? { "work-type": feed.workType }
+            : {}),
+        });
         for (const row of rows) {
           const key = row.identifier ?? row.id;
           if (!key || seen.has(String(key))) continue;
           seen.add(String(key));
-          listRows.push({ row, endpoint });
+          listRows.push({ row, feed });
         }
       }
     }
 
     const enrichedRows = await enrichEpOpenDataRows(listRows.map((item) => item.row));
     const documents = enrichedRows.map((row, index) =>
-      normalizeEpDocument(row, listRows[index]?.endpoint ?? "committee-documents"),
+      normalizeEpDocument(row, listRows[index]?.feed ?? EP_DOC_FEEDS[0]),
     );
 
     syncState.lastSync = new Date().toISOString();
@@ -177,11 +206,12 @@ export const epOpenDataAdapter: DocumentSourceAdapter = {
   },
 
   normalizeDocument(raw) {
-    const payload = raw as { row: EpOpenDataRow; endpoint: string };
-    return normalizeEpDocument(
-      payload.row,
-      (payload.endpoint as (typeof EP_DOC_ENDPOINTS)[number]) ?? "committee-documents",
-    );
+    const payload = raw as { row: EpOpenDataRow; endpoint?: string; feedKey?: string };
+    const feed =
+      EP_DOC_FEEDS.find((f) => f.feedKey === payload.feedKey) ??
+      EP_DOC_FEEDS.find((f) => f.endpoint === payload.endpoint) ??
+      EP_DOC_FEEDS[0];
+    return normalizeEpDocument(payload.row, feed);
   },
 
   async getLastSyncTimestamp() {
@@ -200,7 +230,7 @@ export const epOpenDataAdapter: DocumentSourceAdapter = {
       enabled: true,
       monitoringArea: "EU",
       connectionNote:
-        "Live via EP Open Data v2 (commissie-, plenum- en aangenomen teksten). Jaarfilter verplicht; geen API-sleutel.",
+        "Live via EP Open Data v2 (commissie-, plenum-, aangenomen teksten + parlementaire vragen). Jaarfilter verplicht; geen API-sleutel.",
       syncFrequencyMinutes: 720,
       accessMethod: "ep_open_data",
       reliability: "high",

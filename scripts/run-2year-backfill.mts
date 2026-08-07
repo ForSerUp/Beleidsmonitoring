@@ -3,7 +3,7 @@
  *
  * Usage:
  *   npx tsx scripts/run-2year-backfill.mts --source=tweede_kamer --maxBatches=10
- *   npx tsx scripts/run-2year-backfill.mts --source=officiele_bekendmakingen --month=2025-01
+ *   npx tsx scripts/run-2year-backfill.mts --source=tweede_kamer --canary
  *
  * Requires ARCHIVE_PIPELINE_ENABLED=true and SOURCE_<ID>_BACKFILL_ENABLED=true.
  * Loops externally until hasMore=false for each window.
@@ -12,6 +12,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { executeArchiveBackfill } from "../src/lib/archive/jobs/runner";
+import { NL_BACKFILL_SOURCE_ORDER } from "../src/lib/archive/config";
 
 function loadEnvFile(filePath: string) {
   if (!existsSync(filePath)) return;
@@ -41,15 +42,11 @@ function arg(name: string): string | undefined {
   return hit ? hit.slice(prefix.length) : undefined;
 }
 
-const NL_BACKFILL_ORDER = [
-  "tweede_kamer",
-  "officiele_bekendmakingen",
-  "bwb",
-  "rijksoverheid",
-  "wetgevingskalender",
-  "cvdr",
-  "internetconsultatie",
-] as const;
+function hasFlag(name: string): boolean {
+  return process.argv.includes(`--${name}`);
+}
+
+const NL_BACKFILL_ORDER = NL_BACKFILL_SOURCE_ORDER;
 
 function twoYearsAgoIso(): string {
   const d = new Date();
@@ -85,6 +82,8 @@ async function backfillWindow(
 ) {
   let batches = 0;
   let hasMore = true;
+  let ok = true;
+  let lastMessage: string | undefined;
   while (hasMore && batches < maxBatches) {
     const result = await executeArchiveBackfill({
       sourceId,
@@ -104,19 +103,55 @@ async function backfillWindow(
         message: result.message,
       }),
     );
-    if (!result.ok) break;
+    if (!result.ok) {
+      ok = false;
+      lastMessage = result.message;
+      break;
+    }
     hasMore = result.hasMore;
   }
-  return { batches, hasMore };
+  return { batches, hasMore, ok, lastMessage };
+}
+
+function daysAgoIso(days: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
 }
 
 async function main() {
   const sourceId = arg("source");
   const singleMonth = arg("month");
-  const pageBudget = arg("pageBudget") ? Number(arg("pageBudget")) : 5;
-  const maxBatches = arg("maxBatches") ? Number(arg("maxBatches")) : 20;
-  const from = arg("from") ?? twoYearsAgoIso();
+  const canary = hasFlag("canary");
+  // Canary defaults stay small so one source failure / rate-limit cannot
+  // balloon into a multi-hour full-window run. Override with --maxBatches / --pageBudget.
+  const pageBudget = arg("pageBudget")
+    ? Number(arg("pageBudget"))
+    : canary
+      ? 2
+      : 5;
+  const maxBatches = arg("maxBatches")
+    ? Number(arg("maxBatches"))
+    : canary
+      ? 3
+      : 20;
+  const from = canary
+    ? daysAgoIso(90)
+    : (arg("from") ?? twoYearsAgoIso());
   const to = arg("to") ?? new Date().toISOString().slice(0, 10);
+
+  if (canary) {
+    console.log(
+      JSON.stringify({
+        mode: "canary",
+        from,
+        to,
+        pageBudget,
+        maxBatches,
+        note: "90-day window; continue full 2y only after health + baseline look good",
+      }),
+    );
+  }
 
   const sources = sourceId ? [sourceId] : [...NL_BACKFILL_ORDER];
 
@@ -127,13 +162,24 @@ async function main() {
       : [...monthWindows(from, to)];
 
     for (const window of windows) {
-      const { hasMore } = await backfillWindow(
+      const { hasMore, ok, lastMessage } = await backfillWindow(
         id,
         window.from,
         window.to,
         pageBudget,
         maxBatches,
       );
+      if (!ok) {
+        console.error(
+          JSON.stringify({
+            stopped: true,
+            window: `${window.from}..${window.to}`,
+            reason: lastMessage ?? "batch ok:false",
+            note: "Stopdrempel: geen volgende maanden tot retry slaagt",
+          }),
+        );
+        process.exit(2);
+      }
       if (hasMore) {
         console.log(
           `Window ${window.from}..${window.to} incomplete — rerun with same args to continue.`,

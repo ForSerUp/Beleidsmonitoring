@@ -6,6 +6,7 @@ import {
   mapOrganisation,
   toIsoDate,
 } from "@/lib/sources/normalize";
+import { attachNlIdentifiersToDocument } from "@/lib/sources/nl-dedup";
 import { resolveSinceDate } from "@/lib/archive/config";
 
 const SRU_BASE = "https://repository.overheid.nl/sru";
@@ -130,7 +131,7 @@ function extractRecords(xml: string): {
 
 function normalizeSruItem(item: NormalizedSruItem): Document {
   const publishedAt = toIsoDate(item.issued ?? item.modified);
-  return {
+  const base: Document = {
     id: `ob-${item.identifier}`,
     externalId: item.identifier,
     source: "officiele_bekendmakingen",
@@ -151,9 +152,26 @@ function normalizeSruItem(item: NormalizedSruItem): Document {
       identifier: item.identifier,
       type: item.type,
       creator: item.creator,
+      derivedVia: "koop_sru",
     },
     createdAt: new Date().toISOString(),
   };
+  return attachNlIdentifiersToDocument(base);
+}
+
+/** Creator-index is sharper than full-text phrase (fewer TK false positives). */
+function buildEersteKamerQuery(since: string): string {
+  return (
+    `(c.product-area==officielepublicaties and dt.modified>=${since}` +
+    ` and dt.creator="Eerste Kamer")`
+  );
+}
+
+function isEersteKamerCreator(creator: string | null): boolean {
+  if (!creator) return false;
+  const c = creator.toLowerCase();
+  if (/tweede\s+kamer/.test(c)) return false;
+  return /eerste\s+kamer/.test(c);
 }
 
 export const officieleBekendmakingenAdapter: DocumentSourceAdapter = {
@@ -170,7 +188,14 @@ export const officieleBekendmakingenAdapter: DocumentSourceAdapter = {
       const since = (
         resolveSinceDate("officiele_bekendmakingen", params) ?? "2025-01-01"
       ).slice(0, 10);
-      const query = `(c.product-area==officielepublicaties and dt.modified>=${since})`;
+      const until = params.dateTo?.slice(0, 10);
+      // Month windows MUST bound the upper date. Without dateTo, KOOP returns
+      // ~1.5M hits for modified>=2024-08-01 vs ~86k for a single month — months
+      // never reach hasMore=false and later windows re-scan overlapping docs.
+      const dateClause = until
+        ? `dt.modified>=${since} and dt.modified<=${until}`
+        : `dt.modified>=${since}`;
+      const query = `(c.product-area==officielepublicaties and ${dateClause})`;
       const url =
         `${SRU_BASE}?operation=searchRetrieve&version=2.0` +
         `&query=${encodeURIComponent(query)}` +
@@ -182,7 +207,14 @@ export const officieleBekendmakingenAdapter: DocumentSourceAdapter = {
       }
       const xml = await response.text();
       const { total, items } = extractRecords(xml);
-      const docs = items.map(normalizeSruItem);
+      let docs = items.map(normalizeSruItem);
+      if (until) {
+        docs = docs.filter((doc) => {
+          const day = (doc.modifiedAt || doc.publishedAt || "").slice(0, 10);
+          if (!day) return true;
+          return day >= since && day <= until;
+        });
+      }
       lastSync = new Date().toISOString();
       lastCount = total;
       lastStatus = "ok";
@@ -225,6 +257,8 @@ export const officieleBekendmakingenAdapter: DocumentSourceAdapter = {
       documentCount: lastCount,
       errorMessage: lastError,
       enabled: true,
+      connectionNote: "KOOP SRU product-area officielepublicaties.",
+      accessMethod: "sru",
     };
   },
 };
@@ -244,9 +278,7 @@ export const eersteKamerAdapter: DocumentSourceAdapter = {
       const since = (
         resolveSinceDate("eerste_kamer", params) ?? "2025-01-01"
       ).slice(0, 10);
-      const query =
-        `(c.product-area==officielepublicaties and dt.modified>=${since}` +
-        ` and cql.textAndIndexes="Eerste Kamer")`;
+      const query = buildEersteKamerQuery(since);
       const url =
         `${SRU_BASE}?operation=searchRetrieve&version=2.0` +
         `&query=${encodeURIComponent(query)}` +
@@ -258,17 +290,24 @@ export const eersteKamerAdapter: DocumentSourceAdapter = {
       }
       const xml = await response.text();
       const { total, items } = extractRecords(xml);
+      // Defence-in-depth: drop non-EK creators that may slip through index noise.
+      const filtered = items.filter((item) => isEersteKamerCreator(item.creator));
       ekLastSync = new Date().toISOString();
-      ekLastCount = total;
+      ekLastCount = filtered.length < items.length ? filtered.length : total;
       ekLastStatus = "ok";
-      return items.map((item) => {
+      return filtered.map((item) => {
         const doc = normalizeSruItem(item);
-        return {
+        return attachNlIdentifiersToDocument({
           ...doc,
           id: `ek-${item.identifier}`,
           source: "eerste_kamer" as const,
           organisation: "Eerste Kamer" as const,
-        };
+          metadata: {
+            ...doc.metadata,
+            derivedVia: "koop_sru",
+            derivedFilter: "dt.creator=Eerste Kamer",
+          },
+        });
       });
     } catch (error) {
       ekLastStatus = "error";
@@ -284,7 +323,11 @@ export const eersteKamerAdapter: DocumentSourceAdapter = {
 
   normalizeDocument(raw) {
     const doc = normalizeSruItem(raw as NormalizedSruItem);
-    return { ...doc, source: "eerste_kamer", organisation: "Eerste Kamer" };
+    return {
+      ...doc,
+      source: "eerste_kamer",
+      organisation: "Eerste Kamer",
+    };
   },
 
   async getLastSyncTimestamp() {
@@ -300,6 +343,13 @@ export const eersteKamerAdapter: DocumentSourceAdapter = {
       documentCount: ekLastCount,
       errorMessage: ekLastError,
       enabled: true,
+      connectionNote:
+        "Afgeleid via KOOP SRU (dt.creator = Eerste Kamer). Geen eigen open-data-API.",
+      accessMethod: "sru",
+      reliability: "partial",
     };
   },
 };
+
+/** Exported for unit tests / probes. */
+export const _ekQueryForTests = { buildEersteKamerQuery, isEersteKamerCreator };

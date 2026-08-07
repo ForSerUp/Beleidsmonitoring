@@ -84,7 +84,8 @@ const syncSchema = z.object({
   dateFrom: z.string().optional(),
   since: z.string().optional(),
   historical: z.boolean().optional(),
-  maxPages: z.number().int().positive().max(20).optional(),
+  // Align with EU_SYNC_HARD_MAX_PAGES_CEILING (40) in history-config.
+  maxPages: z.number().int().positive().max(40).optional(),
   page: z.number().int().positive().optional(),
 });
 

@@ -78,9 +78,13 @@ function ResultsSkeleton() {
 export function ResultsList({
   searchResponse,
   loading,
+  onLoadMoreFromIndex,
+  loadingMoreFromIndex = false,
 }: {
   searchResponse: SearchResponse | null;
   loading: boolean;
+  onLoadMoreFromIndex?: () => void | Promise<void>;
+  loadingMoreFromIndex?: boolean;
 }) {
   const pageSize = useDashboardStore((s) => s.pageSize);
   const setMinimumContextScore = useDashboardStore(
@@ -105,7 +109,10 @@ export function ResultsList({
   }
 
   const totalResults = searchResponse?.results.length ?? 0;
-  const hasMore = visibleCount < totalResults;
+  const hasMoreLocal = visibleCount < totalResults;
+  const hasMoreInIndex = Boolean(searchResponse?.hasMoreInIndex);
+  const hasMore = hasMoreLocal || hasMoreInIndex;
+  const isLoadingMore = loadingMore || loadingMoreFromIndex;
   const isAutoSyncing = autoSync?.status === "syncing";
   const showCatalogEmpty = !isDemoMode() && catalogCount === 0;
   const matchedIgnoringMinScore = searchResponse?.totalUnfiltered ?? 0;
@@ -143,17 +150,26 @@ export function ResultsList({
   }, [isAutoSyncing, syncing]);
 
   const loadMore = useCallback(() => {
+    if (!hasMoreLocal && hasMoreInIndex && onLoadMoreFromIndex) {
+      void onLoadMoreFromIndex();
+      return;
+    }
     setLoadingMore(true);
-    // Small delay keeps the "Meer laden" affordance intentional rather than instant.
     window.setTimeout(() => {
       setVisibleCount((count) => Math.min(totalResults, count + pageSize));
       setLoadingMore(false);
     }, 150);
-  }, [pageSize, totalResults]);
+  }, [
+    hasMoreInIndex,
+    hasMoreLocal,
+    onLoadMoreFromIndex,
+    pageSize,
+    totalResults,
+  ]);
 
   useEffect(() => {
     const node = sentinelRef.current;
-    if (!node || !hasMore || loadingMore) return;
+    if (!node || !hasMore || isLoadingMore) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
@@ -164,7 +180,7 @@ export function ResultsList({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMore, loadMore, loadingMore]);
+  }, [hasMore, isLoadingMore, loadMore]);
 
   const pageGroups = useMemo(() => {
     if (!searchResponse) return [];
@@ -235,7 +251,7 @@ export function ResultsList({
           {showFilteredEmpty
             ? `Er zijn ${matchedIgnoringMinScore} treffers op termen, maar die vallen weg door filters of de minimale contextscore.`
             : showNoMatches && catalogCount > 0
-              ? `Geen treffers in ${catalogCount} catalogusdocumenten voor deze zoekopdracht (binnen de actieve periode- en contextfilters). Probeer bredere termen, OR (|), een wildcard, of minder contextfilters.`
+              ? `Geen treffers in ${catalogCount} catalogusdocumenten voor deze zoekopdracht (binnen de actieve periode- en organisatiefilters). Probeer bredere termen, OR (|), een wildcard, of minder organisatiefilters.`
               : "Pas uw zoekopdracht of filters aan. Enkele tips om meer documenten te vinden:"}
         </p>
         <ul className="mx-auto mt-4 max-w-sm space-y-2 text-left text-sm text-slate-600">
@@ -291,21 +307,26 @@ export function ResultsList({
       {hasMore ? (
         <div className="flex flex-col items-center gap-2 border-t border-slate-200 pt-3">
           <p className="text-xs text-slate-500">
-            {Math.min(visibleCount, totalResults)} van {totalResults} resultaten getoond
+            {Math.min(visibleCount, totalResults)} van {totalResults} geladen
+            {typeof searchResponse?.ftsTotal === "number"
+              ? ` (${searchResponse.ftsTotal} in index)`
+              : ""}
           </p>
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={loadMore}
-            disabled={loadingMore}
+            disabled={isLoadingMore}
           >
-            {loadingMore ? (
+            {isLoadingMore ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <ChevronDown className="h-3.5 w-3.5" />
             )}
-            Meer laden
+            {hasMoreInIndex && !hasMoreLocal
+              ? "Meer uit archief laden"
+              : "Meer laden"}
           </Button>
           {/* Auto-loads more results as this sentinel scrolls into view; the
               button above keeps the action reachable via keyboard/screen reader. */}

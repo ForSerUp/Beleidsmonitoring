@@ -12,8 +12,10 @@ import {
   projectSearchResponse,
 } from "@/lib/search/search-service";
 import {
+  fetchNextArchivePage,
   searchArchiveCatalog,
   shouldUseArchiveSearch,
+  ARCHIVE_PAGE_SIZE,
 } from "@/lib/search/archive-search-client";
 import type { AnalysisData, SearchResponse } from "@/lib/types";
 import { useDashboardStore } from "@/store/dashboard-store";
@@ -51,6 +53,8 @@ export function DashboardView() {
   const [searchResponse, setSearchResponse] = useState<SearchResponse>(
     EMPTY_SEARCH_RESPONSE,
   );
+  const [archiveOffset, setArchiveOffset] = useState(0);
+  const [loadingMoreFromIndex, setLoadingMoreFromIndex] = useState(false);
   const documentsVersion = useDocumentsVersion();
 
   const filters = useMemo(
@@ -86,9 +90,10 @@ export function DashboardView() {
 
     const runSearch = async () => {
       let response: SearchResponse;
+      setArchiveOffset(0);
 
       if (shouldUseArchiveSearch(query)) {
-        const archive = await searchArchiveCatalog(query, filters, sort);
+        const archive = await searchArchiveCatalog(query, filters, sort, 0);
         response = archive.response;
       } else {
         response = searchCatalog(query, filters, sort);
@@ -135,6 +140,43 @@ export function DashboardView() {
 
   const showLoading = loading || isSearching;
 
+  const handleLoadMoreFromIndex = async () => {
+    if (
+      loadingMoreFromIndex ||
+      !searchResponse.hasMoreInIndex ||
+      !shouldUseArchiveSearch(query)
+    ) {
+      return;
+    }
+
+    const nextOffset = archiveOffset + ARCHIVE_PAGE_SIZE;
+    setLoadingMoreFromIndex(true);
+    try {
+      const existingDocuments = searchResponse.results.map(
+        (item) => item.document,
+      );
+      const next = await fetchNextArchivePage(
+        query,
+        filters,
+        sort,
+        existingDocuments,
+        nextOffset,
+      );
+      setArchiveOffset(nextOffset);
+      if (hiddenDocumentIds.length === 0) {
+        setSearchResponse(next.response);
+      } else {
+        const hidden = new Set(hiddenDocumentIds);
+        const results = next.response.results.filter(
+          (item) => !hidden.has(item.document.id),
+        );
+        setSearchResponse(projectSearchResponse(next.response, results));
+      }
+    } finally {
+      setLoadingMoreFromIndex(false);
+    }
+  };
+
   return (
     <div
       className={cn(
@@ -175,13 +217,23 @@ export function DashboardView() {
             {mainTab === "search" ? (
               <>
                 <ResultsToolbar
-                  visible={searchResponse.visibleCount}
+                  visible={Math.min(
+                    searchResponse.visibleCount,
+                    searchResponse.results.length,
+                  )}
                   total={searchResponse.totalCount}
+                  indexTotal={searchResponse.ftsTotal}
                   onSaveMonitor={() => setMonitorDialogOpen(true)}
                 />
                 <ResultsList
                   searchResponse={searchResponse}
                   loading={showLoading}
+                  onLoadMoreFromIndex={
+                    searchResponse.hasMoreInIndex
+                      ? handleLoadMoreFromIndex
+                      : undefined
+                  }
+                  loadingMoreFromIndex={loadingMoreFromIndex}
                 />
               </>
             ) : (

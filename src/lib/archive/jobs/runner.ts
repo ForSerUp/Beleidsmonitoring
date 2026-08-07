@@ -13,16 +13,28 @@ import { listCvdrPage } from "@/lib/sources/cvdr";
 import { listOriPage } from "@/lib/sources/open-raadsinformatie";
 import {
   runBackfillBatch,
+  documentNeedsTextExtract,
   type BackfillJobInput,
 } from "@/lib/archive/jobs/backfill";
 import { processExtractOutbox } from "@/lib/archive/jobs/extract-text";
 import { runReconcile } from "@/lib/archive/jobs/reconcile";
-import { getWorkerPageBudget } from "@/lib/archive/config";
+import {
+  getCronExtractLimit,
+  getWorkerPageBudget,
+  isArchivePipelineEnabled,
+} from "@/lib/archive/config";
+import { rehydrateSourceFromRaw } from "@/lib/archive/jobs/rehydrate-raw";
 import { hashPayload } from "@/lib/archive/hash";
 import type { SourcePage } from "@/lib/archive/types";
 import { upsertDocuments } from "@/lib/data/store";
 import { persistDocumentsToSupabase } from "@/lib/supabase/sync-documents";
 import { canPersistToSupabase } from "@/lib/archive/persist-policy";
+import {
+  enqueueOutboxBatch,
+  persistDocumentVersionWithIdentifiers,
+  updateSyncRun,
+} from "@/lib/archive/persist";
+import { extractNlIdentifiers } from "@/lib/sources/nl-dedup";
 
 async function fetchPageForSource(args: {
   sourceId: string;
@@ -130,18 +142,94 @@ export async function executeArchiveBackfill(
 }> {
   const result = await runBackfillBatch(input, fetchPageForSource);
   let imported = 0;
+  const counters = { ...result.counters };
+
   if (result.documents.length > 0) {
-    imported = upsertDocuments(result.documents);
+    // Count batch size for ops logs — in-memory upsertDocuments() only
+    // counts brand-new ids and under-reports on overlapping/re-run pages.
+    imported = result.documents.length;
+    upsertDocuments(result.documents);
     // Archive/service-role jobs must persist even when NEXT_PUBLIC_SKIP_AUTH
     // skips cookie-session UI sync (guest localStorage catalog).
     if (canPersistToSupabase()) {
-      await persistDocumentsToSupabase(result.documents);
+      const persist = await persistDocumentsToSupabase(result.documents);
+      if (!persist.ok) {
+        return {
+          ok: false,
+          runId: result.runId,
+          counters,
+          hasMore: result.hasMore,
+          nextCursor: result.nextCursor,
+          message: persist.error ?? "Persist naar bm_documents mislukt",
+          imported,
+        };
+      }
+
+      // Dual-write archive version + NL identifier cross-walk (best-effort).
+      if (!input.dryRun && isArchivePipelineEnabled()) {
+        const dualWriteConcurrency = 8;
+        for (let i = 0; i < result.documents.length; i += dualWriteConcurrency) {
+          const slice = result.documents.slice(i, i + dualWriteConcurrency);
+          await Promise.all(
+            slice.map(async (doc) => {
+              const documentId =
+                persist.documentIdBySourceKey?.get(
+                  `${doc.source}:${doc.externalId}`,
+                ) ?? null;
+              const identifiers = extractNlIdentifiers({
+                externalId: doc.externalId,
+                title: doc.title,
+                sourceUrl: doc.sourceUrl,
+                source: doc.source,
+                metadata: doc.metadata,
+              });
+              await persistDocumentVersionWithIdentifiers({
+                documentId,
+                sourceId: doc.source,
+                externalId: doc.externalId,
+                title: doc.title,
+                summary: doc.summary,
+                publishedAt: doc.publishedAt,
+                modifiedAt: doc.modifiedAt,
+                sourceUrl: doc.sourceUrl,
+                normalised: {
+                  documentType: doc.documentType,
+                  organisation: doc.organisation,
+                },
+                identifiers,
+              });
+            }),
+          );
+        }
+      }
+    }
+
+    // Enqueue extract AFTER document persist so OEP/BWB resolve via bm_documents
+    // does not race (tweede_kamer resolves via OData and is less sensitive).
+    if (!input.dryRun && isArchivePipelineEnabled()) {
+      const extractEvents = result.documents
+        .filter((doc) => documentNeedsTextExtract(doc))
+        .map((doc) => ({
+          eventType: "extract_text" as const,
+          payload: {
+            documentId: doc.id,
+            externalId: doc.externalId,
+            sourceId: doc.source,
+          },
+        }));
+      const queuedIds = await enqueueOutboxBatch(extractEvents);
+      const assetsQueued = queuedIds.length;
+      counters.assetsQueued = (counters.assetsQueued ?? 0) + assetsQueued;
+      if (result.runId && assetsQueued > 0) {
+        await updateSyncRun(result.runId, { counters });
+      }
     }
   }
+
   return {
     ok: result.ok,
     runId: result.runId,
-    counters: result.counters,
+    counters,
     hasMore: result.hasMore,
     nextCursor: result.nextCursor,
     message: result.message,
@@ -169,7 +257,7 @@ export async function enqueueDailyArchiveWork(): Promise<{
     hasMore: boolean;
     message?: string;
   }>;
-  extract?: { processed: number; extracted: number; failed: number };
+  extract?: { processed: number; extracted: number; failed: number; skipped?: number };
 }> {
   const incremental = [];
   for (const sourceId of NL_INCREMENTAL_SOURCES) {
@@ -186,8 +274,16 @@ export async function enqueueDailyArchiveWork(): Promise<{
       message: result.message,
     });
   }
-  const extract = await processExtractOutbox({ limit: 50 });
+  const extract = await processExtractOutbox({ limit: getCronExtractLimit() });
   return { incremental, extract };
+}
+
+export async function executeRawRehydrate(input: {
+  sourceId: string;
+  batchSize?: number;
+  offset?: number;
+}) {
+  return rehydrateSourceFromRaw(input);
 }
 
 export async function runSourceReconcile(sourceId: string) {

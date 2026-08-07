@@ -6,6 +6,7 @@ import {
   mapOrganisation,
   toIsoDate,
 } from "@/lib/sources/normalize";
+import { attachNlIdentifiersToDocument } from "@/lib/sources/nl-dedup";
 import { resolveSinceDate } from "@/lib/archive/config";
 import { hashPayload } from "@/lib/archive/hash";
 import type { RawSourceRecord, SourcePage } from "@/lib/archive/types";
@@ -112,17 +113,17 @@ function normalizeItem(item: CvdrItem): Document {
   const sourceUrl =
     item.url?.replace(/^http:/, "https:") ??
     `https://lokaleregelgeving.overheid.nl/${item.identifier}`;
-  return {
+  return attachNlIdentifiersToDocument({
     id: `cvdr-${item.identifier}`,
     externalId: item.identifier,
     source: "cvdr",
     title: item.title,
-    documentType: mapDocumentType(item.type ?? "regeling"),
+    documentType: mapDocumentType(item.type ?? "lokale regeling"),
     publishedAt,
     modifiedAt: toIsoDate(item.modified ?? item.created),
     organisation: mapOrganisation(
       item.authority ?? item.creator,
-      "Algemene Zaken",
+      "Gemeente",
     ),
     author: item.creator,
     summary: item.title,
@@ -141,7 +142,7 @@ function normalizeItem(item: CvdrItem): Document {
       authority: item.authority,
     },
     createdAt: new Date().toISOString(),
-  };
+  });
 }
 
 export async function listCvdrPage(options: {

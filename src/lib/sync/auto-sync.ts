@@ -34,7 +34,7 @@ let syncInFlight: Promise<AutoSyncRunResult> | null = null;
 
 const SUBSTANTIAL_NL_DOCS = 100;
 /** Below this, treat the EU catalog as incomplete and run a full ~2-year sync. */
-const SUBSTANTIAL_EU_DOCS = 300;
+const SUBSTANTIAL_EU_DOCS = 500;
 
 function countLiveNlDocuments(): number {
   return getAllDocuments().filter(

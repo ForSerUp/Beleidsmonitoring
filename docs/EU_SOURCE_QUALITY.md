@@ -185,16 +185,28 @@ Dossiers (`LegislativeDossier`) in live-modus: **automatisch aangemaakt** bij sy
 | Bestand | Wijziging |
 |---------|-----------|
 | `src/lib/sources/eu/cellar-extended-sparql.ts` | DELEG: `REG_DEL`/`DIR_DEL`/`DEC_DEL` i.p.v. `CONTAINS("DELEG")`; comitology: expliciete `REG_IMPL`/`DEC_IMPL` codes |
-| `src/lib/sources/eu/ep-open-data-client.ts` | OJ-citatie-filter (`isOjActCitationContext`); EP 429-retry met backoff |
+| `src/lib/sources/eu/ep-open-data-client.ts` | OJ-citatie-filter; 429-retry; PQ work-types; exact NL/EN titles |
+| `src/lib/sources/eu/ep-open-data.ts` | Feeds incl. `/parliamentary-questions` (written + oral) |
 | `src/lib/sources/eu/cellar-sparql.ts` | Cellar procedure-extractie: geen bare `YYYY/NNNN` uit OJ-nummers; compacte SIG-titels |
 | `src/lib/eu/ingestion.ts` | SIG-regex uitgebreid (`L_202690673SIG`); proxy_noise soepeler voor lange titels |
 | `src/lib/eu/identifiers.ts` | CELEX rectificaties `32023R2782R(03)` herkennen |
 | `src/lib/sources/eu/have-your-say.ts` | ACTIVE + CLOSED standaard; error status bij failures |
 | `scripts/probe-eu-sources.mts` | Read-only bron-probe (geen DB-writes) |
 | `scripts/test-eu-identifiers.mts` | Uitgebreide offline tests incl. proxy keep-cases |
-| `package.json` | `test:eu-identifiers`, `probe:eu-sources` scripts |
+| `scripts/test-ep-parliamentary-questions.mts` | Offline PQ normalisatie + ingest accept |
+| `scripts/probe-ep-parliamentary-questions.mts` | Live PQ endpoint probe |
+| `package.json` | `test:eu-identifiers`, `probe:eu-sources`, `test:ep-parliamentary-questions` |
 
-**Verify:** `npm run test:eu-identifiers` → exit 0; `npm run probe:eu-sources -- delegated_acts_register` → fetched > 0.
+**Verify:** `npm run test:eu-identifiers`; `npm run test:ep-parliamentary-questions`; `npm run probe:eu-sources -- ep_open_data`.
+
+### Parlementaire vragen (P0.2)
+
+| Item | Detail |
+|------|--------|
+| Endpoint | `GET /api/v2/parliamentary-questions?year=&work-type=QUESTION_WRITTEN\|QUESTION_ORAL` |
+| Types | `written_question`, `oral_question` |
+| ID | `E-10-2025-000001` / `O-…` → `epDocumentNumber` |
+| Gap | `distribution/reds_*` PDF/DOCX bewust overgeslagen (500s); portal-URL blijft |
 
 ---
 

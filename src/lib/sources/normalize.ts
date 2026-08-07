@@ -11,7 +11,7 @@ const TYPE_MAP: Record<string, DocumentType> = {
   "verslag van een commissiedebat": "Commissiedebat",
   commissiedebat: "Commissiedebat",
   "stenografisch verslag": "Plenair verslag",
-  "verslag": "Plenair verslag",
+  verslag: "Plenair verslag",
   wetsvoorstel: "Wetsvoorstel",
   "voorstel van wet": "Wetsvoorstel",
   beleidsnota: "Beleidsnota",
@@ -27,6 +27,23 @@ const TYPE_MAP: Record<string, DocumentType> = {
   amvb: "Wetsvoorstel",
   "ministeriele regeling": "Wetsvoorstel",
   "ministeriële regeling": "Wetsvoorstel",
+  // Specific CVDR / WGK / ORI patterns before generic "regeling"
+  wetgevingskalender: "Wetgevingskalender",
+  "wetgevingskalender item": "Wetgevingskalender",
+  "voortgang wetgeving": "Wetgevingskalender",
+  "eu-implementatie": "Wetgevingskalender",
+  "lokale regeling": "Lokale regeling",
+  "gemeentelijke regeling": "Lokale regeling",
+  "provinciale regeling": "Lokale regeling",
+  "waterschapsregeling": "Lokale regeling",
+  "nadere regel": "Lokale regeling",
+  beleidsregel: "Lokale regeling",
+  cvdr: "Lokale regeling",
+  raadsinformatie: "Raadsinformatie",
+  agenda: "Raadsinformatie",
+  besluit: "Raadsinformatie",
+  raadsvoorstel: "Raadsinformatie",
+  // Generic last — BWB national regulations
   regeling: "Wetsvoorstel",
   verordening: "Wetsvoorstel",
 };
@@ -35,7 +52,11 @@ export function mapDocumentType(raw: string | null | undefined): DocumentType {
   if (!raw) return "Beleidsnota";
   const key = raw.trim().toLowerCase();
   if (TYPE_MAP[key]) return TYPE_MAP[key];
-  for (const [pattern, type] of Object.entries(TYPE_MAP)) {
+  // Longest pattern first so "lokale regeling" wins over "regeling".
+  const patterns = Object.entries(TYPE_MAP).sort(
+    (a, b) => b[0].length - a[0].length,
+  );
+  for (const [pattern, type] of patterns) {
     if (key.includes(pattern)) return type;
   }
   return "Beleidsnota";
@@ -82,6 +103,10 @@ const ORG_ALIASES: Array<{ match: RegExp; org: Organisation }> = [
   },
   { match: /tweede kamer/i, org: "Tweede Kamer" },
   { match: /eerste kamer/i, org: "Eerste Kamer" },
+  // Decentral — CVDR / ORI creators often look like "Gemeente X" / "Provincie Y"
+  { match: /\bgemeente\b|\bcollaborative gemeente\b/i, org: "Gemeente" },
+  { match: /\bprovincie\b|\bprovincial/i, org: "Provincie" },
+  { match: /\bwaterschap\b|\bhoogheemraadschap\b/i, org: "Waterschap" },
 ];
 
 export function mapOrganisation(

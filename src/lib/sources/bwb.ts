@@ -6,6 +6,7 @@ import {
   mapOrganisation,
   toIsoDate,
 } from "@/lib/sources/normalize";
+import { attachNlIdentifiersToDocument } from "@/lib/sources/nl-dedup";
 import { resolveSinceDate } from "@/lib/archive/config";
 
 /**
@@ -137,7 +138,7 @@ function normalizeBwbItem(item: BwbItem): Document {
     item.toestandUrl?.replace(/^http:/, "https:") ??
     `https://wetten.overheid.nl/${item.identifier}`;
 
-  return {
+  return attachNlIdentifiersToDocument({
     id: `bwb-${item.identifier}`,
     externalId: item.identifier,
     source: "bwb",
@@ -167,7 +168,7 @@ function normalizeBwbItem(item: BwbItem): Document {
       toestandXmlUrl: item.toestandXmlUrl,
     },
     createdAt: new Date().toISOString(),
-  };
+  });
 }
 
 export const bwbAdapter: DocumentSourceAdapter = {

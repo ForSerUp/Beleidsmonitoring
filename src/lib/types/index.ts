@@ -9,7 +9,10 @@ export type DocumentType =
   | "Wetsvoorstel"
   | "Beleidsnota"
   | "Officiële bekendmaking"
-  | "Internetconsultatie";
+  | "Internetconsultatie"
+  | "Wetgevingskalender"
+  | "Lokale regeling"
+  | "Raadsinformatie";
 
 export type Topic =
   | "biodiversiteit"
@@ -39,7 +42,10 @@ export type Organisation =
   | "Volksgezondheid, Welzijn en Sport"
   | "Volkshuisvesting en Ruimtelijke Ordening"
   | "Tweede Kamer"
-  | "Eerste Kamer";
+  | "Eerste Kamer"
+  | "Gemeente"
+  | "Provincie"
+  | "Waterschap";
 
 export type NotificationFrequency =
   | "direct"
@@ -294,6 +300,11 @@ export interface SearchResponse {
   visibleCount: number;
   totalCount: number;
   totalUnfiltered: number;
+  /** Total FTS hits in the archive index (before client context-score filter). */
+  ftsTotal?: number | null;
+  /** Whether more FTS pages exist beyond the current fetch window. */
+  hasMoreInIndex?: boolean;
+  searchMode?: "fts_archive" | "client_cache" | "fts_legacy";
   groups: Array<{
     dateKey: string;
     label: string;
@@ -429,6 +440,8 @@ export type EuDocumentType =
   | "legislative_resolution"
   | "plenary_vote"
   | "roll_call_vote"
+  | "written_question"
+  | "oral_question"
   | "council_document"
   | "presidency_compromise"
   | "general_approach"

@@ -6,7 +6,7 @@ import {
 } from "date-fns";
 import { nl } from "date-fns/locale";
 import { hasSearchCriteria, parseQuery } from "@/lib/search/parse-query";
-import { scoreDocument } from "@/lib/search/score";
+import { highlightText, scoreDocument } from "@/lib/search/score";
 import type {
   AnalysisData,
   Document,
@@ -267,6 +267,79 @@ export function searchDocuments(
     visibleCount: sorted.length,
     totalCount: sorted.length,
     totalUnfiltered: matchedIgnoringMinScore,
+    groups: groupByDate(sorted),
+    facetCounts: buildFacets(sorted.map((result) => result.document)),
+  };
+}
+
+export type ArchiveFtsHit = {
+  document: Document;
+  ftsRank: number;
+};
+
+function documentMatchesNegatives(document: Document, negatives: string[]): boolean {
+  if (negatives.length === 0) return false;
+  const haystack =
+    `${document.title} ${document.summary} ${document.bodyText}`.toLowerCase();
+  return negatives.some((term) => haystack.includes(term.toLowerCase()));
+}
+
+function ftsRankToContextScore(rank: number): number {
+  if (!Number.isFinite(rank) || rank <= 0) return 25;
+  return Math.min(100, Math.max(15, Math.round(rank * 800 + 20)));
+}
+
+/**
+ * Trust server FTS ranking — do not re-filter with exact-substring client scoring.
+ */
+export function searchDocumentsFromArchive(
+  hits: ArchiveFtsHit[],
+  query: string,
+  filters?: Partial<SearchFilters>,
+  sort: SortOption = "newest",
+): SearchResponse {
+  const merged = mergeSearchFilters(filters);
+  const parsed = parseQuery(query);
+  const allowedIds = new Set(
+    applyStructuralFilters(
+      hits.map((hit) => hit.document),
+      merged,
+    ).map((doc) => doc.id),
+  );
+
+  const scored: SearchResult[] = [];
+  for (const hit of hits) {
+    if (!allowedIds.has(hit.document.id)) continue;
+    if (documentMatchesNegatives(hit.document, parsed.negatives)) continue;
+
+    const contextScore = ftsRankToContextScore(hit.ftsRank);
+    if (contextScore < merged.minimumContextScore) continue;
+
+    const matchedTerms = [
+      ...parsed.phrases,
+      ...parsed.terms,
+      ...parsed.wildcards,
+    ];
+    const snippetSource =
+      hit.document.bodyText || hit.document.summary || hit.document.title;
+    const snippet = snippetSource.slice(0, 220).trim();
+
+    scored.push({
+      document: hit.document,
+      contextScore,
+      matchedTerms,
+      explanation: "Gevonden via archief-zoekindex (FTS).",
+      snippet,
+      highlightedSnippet: highlightText(snippet, matchedTerms),
+    });
+  }
+
+  const sorted = sortResults(scored, sort);
+  return {
+    results: sorted,
+    visibleCount: sorted.length,
+    totalCount: sorted.length,
+    totalUnfiltered: scored.length,
     groups: groupByDate(sorted),
     facetCounts: buildFacets(sorted.map((result) => result.document)),
   };

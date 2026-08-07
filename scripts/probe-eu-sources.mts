@@ -1,10 +1,13 @@
 /**
  * Lightweight read-only EU source probe (no DB writes).
- * One source at a time, page=1, short window — safe alongside NL backfill.
+ * One source at a time, short window — safe alongside NL backfill.
  *
- * Run: npx tsx scripts/probe-eu-sources.mts [sourceId|priority]
+ * Run:
+ *   npx tsx scripts/probe-eu-sources.mts [sourceId|priority|all]
+ *   npx tsx scripts/probe-eu-sources.mts priority --pages=3
  */
-import { filterEuDocuments, getIngestionRejectReason } from "../src/lib/eu/ingestion.ts";
+import { filterEuDocuments } from "../src/lib/eu/ingestion.ts";
+import type { Document } from "../src/lib/types/index.ts";
 import { haveYourSayAdapter } from "../src/lib/sources/eu/have-your-say.ts";
 import {
   cellarAdapter,
@@ -40,7 +43,14 @@ const PRIORITY = new Set([
   "ep_legislative_observatory",
 ]);
 
-const arg = process.argv[2] ?? "priority";
+const positional = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+const pagesFlag = process.argv.find((a) => a.startsWith("--pages="));
+const maxPages = Math.min(
+  Math.max(1, pagesFlag ? Number(pagesFlag.slice("--pages=".length)) || 1 : 1),
+  5,
+);
+
+const arg = positional[0] ?? "priority";
 const adapters =
   arg === "all"
     ? ALL
@@ -59,9 +69,18 @@ const dateFrom = since.toISOString().slice(0, 10);
 
 for (const adapter of adapters) {
   const started = Date.now();
-  process.stdout.write(`\n=== ${adapter.id} (page=1, dateFrom=${dateFrom}) ===\n`);
+  process.stdout.write(
+    `\n=== ${adapter.id} (pages=1..${maxPages}, dateFrom=${dateFrom}) ===\n`,
+  );
   try {
-    const docs = await adapter.fetchDocuments({ page: 1, dateFrom, maxPages: 1 });
+    const docs: Document[] = [];
+    const perPage: number[] = [];
+    for (let page = 1; page <= maxPages; page += 1) {
+      const batch = await adapter.fetchDocuments({ page, dateFrom });
+      perPage.push(batch.length);
+      docs.push(...batch);
+      if (batch.length === 0) break;
+    }
     const { accepted, rejected } = filterEuDocuments(docs);
     const reasons = new Map<string, number>();
     for (const item of rejected) {
@@ -87,6 +106,8 @@ for (const adapter of adapters) {
       JSON.stringify(
         {
           ms: Date.now() - started,
+          pagesRequested: maxPages,
+          perPage,
           fetched: docs.length,
           accepted: accepted.length,
           rejected: rejected.length,

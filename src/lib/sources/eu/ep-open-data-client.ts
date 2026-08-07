@@ -4,7 +4,7 @@ export const EP_OPEN_DATA_BASE = "https://data.europarl.europa.eu/api/v2";
 export const EP_OPEN_DATA_HOST = "https://data.europarl.europa.eu";
 
 /** Bump when EP Open Data normalization changes — clears stale browser cache. */
-export const EP_OPEN_DATA_ADAPTER_VERSION = 6;
+export const EP_OPEN_DATA_ADAPTER_VERSION = 7;
 
 export interface EpOpenDataRow {
   id?: string;
@@ -40,7 +40,7 @@ interface EpOpenDataResponse {
 }
 
 const EP_REFERENCE_TITLE_RE =
-  /^(?:A\d{1,2}-\d{3,5}\/\d{4}|A-\d+-\d{4}-\d+|(?:[A-Z]{2,5}-(?:AD|PR|TA|RC)-\d+)|AD-PE\d+\.\d+|PE\d+\.\d+(?:v\d+)?)$/i;
+  /^(?:A\d{1,2}-\d{3,5}\/\d{4}|A-\d+-\d{4}-\d+|(?:[A-Z]{2,5}-(?:AD|PR|TA|RC)-\d+)|AD-PE\d+\.\d+|PE\d+\.\d+(?:v\d+)?|[EOP]-\d{1,2}-\d{4}-\d{1,6}|[EOP]-\d{1,6}\/\d{4})$/i;
 
 /**
  * OEIL procedure refs look like `2025/0261(COD)`.
@@ -120,6 +120,23 @@ export function pickMultilingualText(
     if (typeof text === "string" && text.trim()) return text.trim();
   }
   for (const text of Object.values(value)) {
+    if (typeof text === "string" && text.trim()) return text.trim();
+  }
+  return null;
+}
+
+/** Like pickMultilingualText but never falls back to another language. */
+export function pickExactLanguageText(
+  value: Record<string, string> | string | undefined | null,
+  languages: string[],
+): string | null {
+  if (!value) return null;
+  if (typeof value === "string") {
+    // Bare strings have no language tag — caller decides whether to use them.
+    return null;
+  }
+  for (const key of languages) {
+    const text = value[key];
     if (typeof text === "string" && text.trim()) return text.trim();
   }
   return null;
@@ -429,9 +446,16 @@ export interface EpResolvedTitles {
 
 /** Resolve display titles from a detail row — NL preferred, never reference-only codes. */
 export function epTitlesFromRow(row: EpOpenDataRow): EpResolvedTitles {
+  // Exact NL/EN only for typed fields — avoid labeling Polish (etc.) as titleNl.
   const titleNl =
-    pickMultilingualText(row.title_dcterms, ["nl", "NL"]) ??
-    pickMultilingualText(row.title, ["nl", "NL"]) ??
+    pickExactLanguageText(row.title_dcterms, ["nl", "NL"]) ??
+    pickExactLanguageText(row.title, ["nl", "NL"]) ??
+    pickExactLanguageText(
+      row.is_realized_by?.find(
+        (e) => typeof e.language === "string" && NL_LANG_URI.test(e.language),
+      )?.title,
+      ["nl", "NL"],
+    ) ??
     pickMultilingualText(
       row.is_realized_by?.find(
         (e) => typeof e.language === "string" && NL_LANG_URI.test(e.language),
@@ -440,23 +464,35 @@ export function epTitlesFromRow(row: EpOpenDataRow): EpResolvedTitles {
     );
 
   const titleEn =
-    pickMultilingualText(row.title_dcterms, ["en", "EN"]) ??
-    pickMultilingualText(row.title, ["en", "EN"]) ??
+    pickExactLanguageText(row.title_dcterms, ["en", "EN"]) ??
+    pickExactLanguageText(row.title, ["en", "EN"]) ??
+    pickExactLanguageText(
+      row.is_realized_by?.find(
+        (e) => typeof e.language === "string" && EN_LANG_URI.test(e.language),
+      )?.title,
+      ["en", "EN"],
+    ) ??
     pickMultilingualText(
       row.is_realized_by?.find(
         (e) => typeof e.language === "string" && EN_LANG_URI.test(e.language),
       )?.title,
       ["en", "EN"],
     ) ??
-    pickMultilingualText(row.is_realized_by?.[0]?.title, ["en", "EN"]);
+    pickExactLanguageText(row.is_realized_by?.[0]?.title, ["en", "EN"]);
 
-  const primary = titleNl ?? titleEn;
+  const anyTitle =
+    titleNl ??
+    titleEn ??
+    pickMultilingualText(row.title_dcterms, ["nl", "NL", "en", "EN"]) ??
+    pickMultilingualText(row.title, ["nl", "NL", "en", "EN"]);
+
+  const primary = titleNl ?? titleEn ?? anyTitle;
 
   if (primary && !isEpReferenceTitle(primary)) {
     return {
       title: primary,
       titleNl,
-      titleEn: titleEn && titleEn !== primary ? titleEn : titleEn,
+      titleEn: titleEn ?? null,
     };
   }
 
@@ -480,6 +516,13 @@ export function epTitlesFromRow(row: EpOpenDataRow): EpResolvedTitles {
 
 function mapEpWorkTypeToHumanLabel(workType: string | undefined): string | null {
   const code = workType?.split("/").pop()?.toUpperCase() ?? "";
+  if (code.includes("QUESTION_WRITTEN") || code === "QUESTION_WRITTEN") {
+    return "Schriftelijke vraag";
+  }
+  if (code.includes("QUESTION_ORAL") || code === "QUESTION_ORAL") {
+    return "Mondelinge vraag";
+  }
+  if (code.includes("QUESTION")) return "Parlementaire vraag";
   if (code.includes("REPORT")) return "EP-verslag";
   if (code.includes("OPINION")) return "EP-advies";
   if (code.includes("AMENDMENT")) return "EP-amendementen";
@@ -831,6 +874,9 @@ export function resolveEpPdfUrl(
 
 export function mapEpWorkTypeToDocumentType(workType: string | undefined): string {
   const code = workType?.split("/").pop()?.toUpperCase() ?? "";
+  if (code.includes("QUESTION_WRITTEN")) return "written_question";
+  if (code.includes("QUESTION_ORAL")) return "oral_question";
+  if (code.includes("QUESTION")) return "written_question";
   if (code.includes("DRAFT") && code.includes("REPORT")) return "draft_report";
   if (code.includes("REPORT")) return "committee_report";
   if (code.includes("OPINION")) return "opinion";
@@ -840,4 +886,11 @@ export function mapEpWorkTypeToDocumentType(workType: string | undefined): strin
   }
   if (code.includes("VOTE") || code.includes("ROLL")) return "roll_call_vote";
   return "draft_report";
+}
+
+export function isEpParliamentaryQuestionWorkType(
+  workType: string | undefined,
+): boolean {
+  const code = workType?.split("/").pop()?.toUpperCase() ?? "";
+  return code.includes("QUESTION");
 }

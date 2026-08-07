@@ -1,4 +1,5 @@
 import type {
+  DocumentSource,
   DocumentType,
   Organisation,
   RegionalScope,
@@ -28,6 +29,8 @@ export const DEFAULT_DATE_TO = isoDateToday();
 export const DEFAULT_CONTEXT_SCORE = 15;
 
 export const ORGANISATIONS: Organisation[] = [
+  "Tweede Kamer",
+  "Eerste Kamer",
   "Algemene Zaken",
   "Binnenlandse Zaken en Koninkrijksrelaties",
   "Buitenlandse Zaken",
@@ -42,6 +45,9 @@ export const ORGANISATIONS: Organisation[] = [
   "Sociale Zaken en Werkgelegenheid",
   "Volksgezondheid, Welzijn en Sport",
   "Volkshuisvesting en Ruimtelijke Ordening",
+  "Gemeente",
+  "Provincie",
+  "Waterschap",
 ];
 
 export const DOCUMENT_TYPES: DocumentType[] = [
@@ -56,7 +62,53 @@ export const DOCUMENT_TYPES: DocumentType[] = [
   "Beleidsnota",
   "Officiële bekendmaking",
   "Internetconsultatie",
+  "Wetgevingskalender",
+  "Lokale regeling",
+  "Raadsinformatie",
 ];
+
+/** Human labels + short coverage notes for NL source filters / admin UX. */
+export const NL_SOURCE_LABELS: Partial<
+  Record<DocumentSource, { label: string; note?: string }>
+> = {
+  tweede_kamer: { label: "Tweede Kamer Open Data" },
+  eerste_kamer: {
+    label: "Eerste Kamer (via KOOP)",
+    note: "Afgeleid via KOOP SRU (creator = Eerste Kamer); geen eigen open-data-API.",
+  },
+  officiele_bekendmakingen: { label: "Officiële bekendmakingen (KOOP)" },
+  rijksoverheid: {
+    label: "Rijksoverheid (via KOOP)",
+    note: "Afgeleid via KOOP SRU op ministeriële creators; geen document-RSS.",
+  },
+  internetconsultatie: {
+    label: "Internetconsultatie",
+    note: "Alleen open consultaties — geen gesloten historiek of bijlagen.",
+  },
+  bwb: { label: "Wetten.nl / BWB" },
+  wetgevingskalender: {
+    label: "Wetgevingskalender",
+    note: "KOOP WGK + EUR; metadata over wetgevingsvoortgang.",
+  },
+  cvdr: {
+    label: "CVDR lokale regelingen",
+    note: "Decentrale regelingen (gemeente/provincie/waterschap).",
+  },
+  open_raadsinformatie: {
+    label: "Open Raadsinformatie",
+    note: "Uitgeschakeld tot SOURCE_ORI_ENABLED; dekking is deelname-afhankelijk.",
+  },
+};
+
+/** Document types with an extra UX caveat in the filter sidebar. */
+export const DOCUMENT_TYPE_NOTES: Partial<Record<DocumentType, string>> = {
+  Internetconsultatie:
+    "Alleen open consultaties (geen gesloten historiek).",
+  Wetgevingskalender: "Voortgang wetgeving (WGK) en EU-implementatie (EUR).",
+  "Lokale regeling": "CVDR — gemeentelijke, provinciale en waterschapsregelingen.",
+  Raadsinformatie:
+    "ORI — alleen zichtbaar als de bron is ingeschakeld (Fase D).",
+};
 
 export const TOPICS: Topic[] = [
   "biodiversiteit",

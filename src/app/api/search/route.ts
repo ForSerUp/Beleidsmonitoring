@@ -1,12 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createServiceClient } from "@/lib/supabase/admin";
-import {
-  isArchiveSearchEnabled,
-  isArchivePipelineEnabled,
-} from "@/lib/archive/config";
-import { isAuthSkipped, isDemoMode } from "@/lib/supabase/config";
+import { isArchiveSearchEnabled } from "@/lib/archive/config";
+import { bodyLooksSubstantive } from "@/lib/archive/text-quality";
 import { search as localSearch } from "@/lib/data/repository";
+import { expandFtsQuery } from "@/lib/search/expand-fts-query";
 
 export const runtime = "nodejs";
 
@@ -17,7 +15,26 @@ const querySchema = z.object({
   limit: z.coerce.number().int().positive().max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
   minScore: z.coerce.number().min(0).default(0),
+  dateFrom: z.string().optional(),
+  dateTo: z.string().optional(),
+  orgs: z.string().optional(),
 });
+
+function toFilterDateFrom(value: string | undefined): string | null {
+  if (!value?.trim()) return null;
+  return value.includes("T") ? value : `${value}T00:00:00.000Z`;
+}
+
+function toFilterDateTo(value: string | undefined): string | null {
+  if (!value?.trim()) return null;
+  return value.includes("T") ? value : `${value}T23:59:59.999Z`;
+}
+
+function parseOrganisationFilter(value: string | undefined): string[] | null {
+  if (!value?.trim()) return null;
+  const orgs = value.split("|").map((item) => item.trim()).filter(Boolean);
+  return orgs.length > 0 ? orgs : null;
+}
 
 /**
  * Server-side archive search over the full Supabase catalog (FTS).
@@ -32,6 +49,9 @@ export async function GET(request: Request) {
     limit: url.searchParams.get("limit") ?? undefined,
     offset: url.searchParams.get("offset") ?? undefined,
     minScore: url.searchParams.get("minScore") ?? undefined,
+    dateFrom: url.searchParams.get("dateFrom") ?? undefined,
+    dateTo: url.searchParams.get("dateTo") ?? undefined,
+    orgs: url.searchParams.get("orgs") ?? undefined,
   });
 
   if (!parsed.success) {
@@ -41,10 +61,22 @@ export async function GET(request: Request) {
     );
   }
 
-  const { q, source, area, limit, offset, minScore } = parsed.data;
-  const archiveOn =
-    isArchiveSearchEnabled() ||
-    (isArchivePipelineEnabled() && !isDemoMode() && !isAuthSkipped());
+  const {
+    q,
+    source,
+    area,
+    limit,
+    offset,
+    minScore,
+    dateFrom,
+    dateTo,
+    orgs,
+  } = parsed.data;
+  const filterDateFrom = toFilterDateFrom(dateFrom);
+  const filterDateTo = toFilterDateTo(dateTo);
+  const filterOrganisations = parseOrganisationFilter(orgs);
+
+  const archiveOn = isArchiveSearchEnabled();
 
   if (!archiveOn || !q.trim()) {
     const local = localSearch(q, {}, "newest");
@@ -61,7 +93,9 @@ export async function GET(request: Request) {
     return NextResponse.json({
       ok: true,
       mode: "client_cache",
-      note: "ARCHIVE_SEARCH_ENABLED uit of lege query — lokale cache (max ~3000).",
+      note: !q.trim()
+        ? "Lege query — lokale cache."
+        : "Archive search uit (ARCHIVE_SEARCH_DISABLED of pipeline uit) — lokale cache (max ~3000).",
       total: slice.length,
       offset,
       limit,
@@ -72,11 +106,16 @@ export async function GET(request: Request) {
         publishedAt: r.document.publishedAt,
         organisation: r.document.organisation,
         summary: r.document.summary,
+        bodyText: r.document.bodyText?.slice(0, 2000) ?? "",
         sourceUrl: r.document.sourceUrl,
         source: r.document.source,
         monitoringArea: r.document.monitoringArea ?? "NL",
         rank: r.contextScore,
-        contentAvailability: r.document.bodyText ? "text" : "metadata",
+        contentAvailability: bodyLooksSubstantive(r.document.bodyText)
+          ? "text"
+          : r.document.bodyText
+            ? "metadata"
+            : "none",
       })),
     });
   }
@@ -89,17 +128,35 @@ export async function GET(request: Request) {
     );
   }
 
-  const { data, error } = await supabase.rpc("bm_search_documents_archive", {
-    search_query: q,
+  const expandedQuery = expandFtsQuery(q);
+
+  const countArgs = {
+    search_query: expandedQuery,
     min_score: minScore,
     filter_source: source ?? null,
     filter_area: area ?? null,
+    filter_date_from: filterDateFrom,
+    filter_date_to: filterDateTo,
+    filter_organisations: filterOrganisations,
+  };
+
+  const countResult = await supabase.rpc(
+    "bm_search_documents_archive_count",
+    countArgs,
+  );
+  const ftsTotal =
+    countResult.error || countResult.data == null
+      ? null
+      : Number(countResult.data);
+
+  const { data, error } = await supabase.rpc("bm_search_documents_archive", {
+    ...countArgs,
     result_limit: limit,
     result_offset: offset,
   });
 
   if (error) {
-    // Fallback to older RPC if migration 003 not applied yet
+    // Fallback to older RPC if migration 003/004 not applied yet
     const legacy = await supabase.rpc("bm_search_documents", {
       search_query: q,
       min_score: minScore,
@@ -123,7 +180,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       ok: true,
       mode: "fts_legacy",
-      note: "bm_search_documents_archive ontbreekt — gebruik legacy RPC. Pas migratie 003 toe.",
+      note: "bm_search_documents_archive ontbreekt of overloaded (PGRST203) — legacy RPC. Pas migratie 007 toe.",
       total: rows.length,
       offset,
       limit,
@@ -150,16 +207,27 @@ export async function GET(request: Request) {
     published_at: string;
     organisation: string;
     summary: string;
+    body_text?: string;
     source_url: string;
     source: string;
     monitoring_area: string;
     rank: number;
   }>;
 
+  const resolvedTotal =
+    ftsTotal ?? (rows.length < limit ? offset + rows.length : null);
+  const hasMoreInIndex =
+    resolvedTotal != null
+      ? offset + rows.length < resolvedTotal
+      : rows.length >= limit;
+
   return NextResponse.json({
     ok: true,
     mode: "fts_archive",
-    total: rows.length < limit ? offset + rows.length : offset + rows.length + 1,
+    ftsQuery: expandedQuery,
+    ftsTotal: resolvedTotal,
+    hasMoreInIndex,
+    total: resolvedTotal ?? offset + rows.length,
     offset,
     limit,
     results: rows.map((r) => ({
@@ -169,11 +237,16 @@ export async function GET(request: Request) {
       publishedAt: r.published_at,
       organisation: r.organisation,
       summary: r.summary,
+      bodyText: r.body_text ?? "",
       sourceUrl: r.source_url,
       source: r.source,
       monitoringArea: r.monitoring_area,
       rank: r.rank,
-      contentAvailability: "indexed",
+      contentAvailability: bodyLooksSubstantive(r.body_text)
+        ? "text"
+        : r.body_text?.trim()
+          ? "metadata"
+          : "indexed",
     })),
   });
 }

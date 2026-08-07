@@ -46,8 +46,8 @@ const SOURCE_DOCS: Partial<Record<DocumentSource, string>> = {
   tweede_kamer: "https://opendata.tweedekamer.nl/",
   officiele_bekendmakingen: "https://repository.overheid.nl/sru",
   internetconsultatie: "https://www.internetconsultatie.nl/rest/openconsultaties/",
-  rijksoverheid: "https://www.rijksoverheid.nl/rss",
-  eerste_kamer: "https://zoek.officielebekendmakingen.nl/",
+  rijksoverheid: "https://repository.overheid.nl/sru",
+  eerste_kamer: "https://repository.overheid.nl/sru",
   bwb: "https://zoekservice.overheid.nl/sru/Search?operation=explain&version=2.0&x-connection=BWB",
   wetgevingskalender:
     "https://zoekservice.overheid.nl/sru/Search?operation=explain&version=1.2&x-connection=wgk",
@@ -363,9 +363,10 @@ export default function AdminSourcesPage() {
           ) : (
             <>
               Tien EU-bronnen zijn gekoppeld (EP Open Data, Cellar SPARQL, Have Your Say, enz.).
-              Standaard sync: laatste ~2 jaar, tot 10 pagina&apos;s per bron (zelfde orde als NL).
+              Standaard sync: laatste ~2 jaar; priority-bronnen tot ~15 pagina&apos;s, proxies lager.
               Historische sync via knop hieronder of{" "}
-              <code className="rounded bg-indigo-100 px-1">EU_HISTORY_YEARS</code> in .env.
+              <code className="rounded bg-indigo-100 px-1">EU_HISTORY_YEARS</code> /{" "}
+              <code className="rounded bg-indigo-100 px-1">EU_SYNC_HISTORICAL_MAX_PAGES</code> in .env.
               Resultaten op <strong>/monitoring/eu</strong>.
             </>
           )}
@@ -387,8 +388,9 @@ export default function AdminSourcesPage() {
             {getEuHistoryYears() > 0 ? ` (${getEuHistoryYears()} jr)` : ""}
           </Button>
           <p className="text-xs text-slate-500">
-            Max. 20 pagina&apos;s per bron · standaard 2 jaar terug · override met{" "}
-            <code>EU_HISTORY_YEARS=5</code> of POST <code>since=YYYY-MM-DD</code>
+            Bounded diepte: priority tot 20 pagina&apos;s, standaard 12, proxy 5 · hard cap 20
+            (env <code>EU_SYNC_HARD_MAX_PAGES</code>) · override met{" "}
+            <code>EU_HISTORY_YEARS=5</code> of POST <code>maxPages</code> / <code>since</code>
           </p>
         </div>
       )}
@@ -472,7 +474,18 @@ export default function AdminSourcesPage() {
                       </span>
                     )}
                     {source.reliability && (
-                      <Badge variant="secondary">{source.reliability}</Badge>
+                      <Badge
+                        variant={
+                          source.reliability === "partial" ||
+                          source.reliability === "low"
+                            ? "warning"
+                            : "secondary"
+                        }
+                      >
+                        {source.reliability === "partial"
+                          ? "proxy / gedeeltelijk"
+                          : source.reliability}
+                      </Badge>
                     )}
                     {source.accessMethod && (
                       <span className="font-mono text-[10px]">{source.accessMethod}</span>

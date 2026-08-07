@@ -18,6 +18,7 @@ import {
 import {
   COMMITTEES,
   DEFAULT_CONTEXT_SCORE,
+  DOCUMENT_TYPE_NOTES,
   DOCUMENT_TYPES,
   ORGANISATIONS,
   POLITICAL_PARTIES,
@@ -341,8 +342,8 @@ export function FilterSidebar({
                 </TooltipTrigger>
                 <TooltipContent className="max-w-xs">
                   Percentage dat aangeeft hoe goed een document aansluit op uw
-                  zoekopdracht en gekozen contextfilters. Standaard:{" "}
-                  {DEFAULT_CONTEXT_SCORE}.
+                  zoekopdracht (treffers in titel, samenvatting of tekst).
+                  Standaard: {DEFAULT_CONTEXT_SCORE}.
                 </TooltipContent>
               </Tooltip>
             </div>
@@ -375,10 +376,15 @@ export function FilterSidebar({
         </div>
 
         <FilterSection
-          title="Contextfilters"
+          title="Organisatie (uitgever)"
           defaultOpen={false}
           count={organisations.length}
         >
+          <p className="mb-2 text-xs leading-snug text-slate-500">
+            Geen selectie = alle uitgevers. Aangevinkt = alleen documenten van
+            die organisatie (ministerie, Kamer, of decentraal:
+            Gemeente/Provincie/Waterschap).
+          </p>
           <div className="mb-2 space-y-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -400,7 +406,7 @@ export function FilterSidebar({
                 }
               }}
             >
-              Alle contexten
+              Alle organisaties
             </Button>
           </div>
           <ul className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
@@ -435,21 +441,32 @@ export function FilterSidebar({
           defaultOpen={false}
           count={documentTypes.length}
         >
+          <p className="mb-2 text-xs leading-snug text-slate-500">
+            Inclusief Wetgevingskalender (WGK) en Lokale regeling (CVDR).
+            Internetconsultatie dekt alleen open consultaties.
+          </p>
           <ul className="space-y-1.5">
             {DOCUMENT_TYPES.map((type) => {
               const checked = documentTypes.includes(type);
               const count = facetCounts?.documentTypes[type] ?? 0;
+              const note = DOCUMENT_TYPE_NOTES[type];
               return (
                 <li key={type}>
-                  <label className="flex cursor-pointer items-center gap-2 rounded-lg px-1 py-1 hover:bg-slate-50">
+                  <label className="flex cursor-pointer items-start gap-2 rounded-lg px-1 py-1 hover:bg-slate-50">
                     <Checkbox
                       checked={checked}
                       onCheckedChange={() =>
                         toggleDocumentType(type as DocumentType)
                       }
+                      className="mt-0.5"
                     />
                     <span className="min-w-0 flex-1 text-xs text-slate-700">
                       {type}
+                      {note && (
+                        <span className="mt-0.5 block text-[10px] leading-snug text-slate-400">
+                          {note}
+                        </span>
+                      )}
                     </span>
                     <span className="text-xs tabular-nums text-slate-400">
                       {count}
@@ -458,6 +475,28 @@ export function FilterSidebar({
                 </li>
               );
             })}
+          </ul>
+        </FilterSection>
+
+        <FilterSection title="Brondekking (NL)" defaultOpen={false}>
+          <ul className="space-y-2 text-[11px] leading-snug text-slate-500">
+            <li>
+              <span className="font-medium text-slate-700">Eerste Kamer / Rijk</span>
+              {" — "}afgeleid via KOOP (geen eigen document-API/RSS).
+            </li>
+            <li>
+              <span className="font-medium text-slate-700">Internetconsultatie</span>
+              {" — "}alleen open consultaties; gesloten historiek volgt later.
+            </li>
+            <li>
+              <span className="font-medium text-slate-700">WGK / CVDR</span>
+              {" — "}filterbaar via documenttypen Wetgevingskalender en Lokale
+              regeling; org-filters Gemeente/Provincie/Waterschap voor CVDR.
+            </li>
+            <li>
+              <span className="font-medium text-slate-700">ORI / lokale bekendmakingen</span>
+              {" — "}Fase D (nog niet standaard ingeschakeld).
+            </li>
           </ul>
         </FilterSection>
 

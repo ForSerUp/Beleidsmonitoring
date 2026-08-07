@@ -3,26 +3,31 @@
  * Interactive HTTP sync stays bounded; backfill workers use separate budgets.
  */
 
-function envFlag(name: string, defaultValue = false): boolean {
-  const raw = process.env[name]?.trim().toLowerCase();
-  if (raw === undefined || raw === "") return defaultValue;
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-}
+import { envFlag, envInt } from "@/lib/archive/env-flags";
 
-function envInt(name: string, fallback: number): number {
-  const raw = process.env[name]?.trim();
-  if (!raw) return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
-}
+/** Priority order for 2-year NL backfill orchestration. */
+export const NL_BACKFILL_SOURCE_ORDER = [
+  "tweede_kamer",
+  "officiele_bekendmakingen",
+  "bwb",
+  "rijksoverheid",
+  "wetgevingskalender",
+  "cvdr",
+  "internetconsultatie",
+] as const;
 
 /** Master switch for durable archive jobs / checkpoint DB writes. */
 export function isArchivePipelineEnabled(): boolean {
   return envFlag("ARCHIVE_PIPELINE_ENABLED", false);
 }
 
-/** Prefer server FTS over the 3000-row client cache for archive search. */
+/**
+ * Prefer server FTS over the 3000-row client cache for archive search.
+ * Auto-on when ARCHIVE_PIPELINE_ENABLED=true unless ARCHIVE_SEARCH_DISABLED=true.
+ * Explicit ARCHIVE_SEARCH_ENABLED=true also turns it on without the pipeline.
+ */
 export function isArchiveSearchEnabled(): boolean {
+  if (envFlag("ARCHIVE_SEARCH_DISABLED", false)) return false;
   if (envFlag("ARCHIVE_SEARCH_ENABLED", false)) return true;
   // When the archive pipeline is active, default to FTS for text queries.
   return isArchivePipelineEnabled();
@@ -98,4 +103,14 @@ export function resolveSinceDate(
     return getCoverageStart(sourceId, "backfill") ?? undefined;
   }
   return getCoverageStart(sourceId, "incremental") ?? undefined;
+}
+
+/** Dedicated extract worker batch size (cron default is 100). */
+export function getArchiveWorkerExtractLimit(): number {
+  return envInt("ARCHIVE_WORKER_EXTRACT_LIMIT", 100);
+}
+
+/** Cron tick extract batch (was hard-coded at 50). */
+export function getCronExtractLimit(): number {
+  return envInt("ARCHIVE_CRON_EXTRACT_LIMIT", 100);
 }
