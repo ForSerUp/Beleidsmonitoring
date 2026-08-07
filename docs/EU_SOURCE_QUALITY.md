@@ -1,6 +1,6 @@
 # EU-databronnen — kwaliteit, samenhang en historische dekking
 
-**Datum:** 2026-07-29  
+**Datum:** 2026-08-07 (FASE E harden + bronfix)  
 **Scope:** Inspectie van live EU-adapters + kritische fit-beslissing + selectieve verbeteringen.
 
 ---
@@ -30,9 +30,11 @@ De app heeft **4 live EU-bronnen** (Have Your Say, EUR-Lex, Cellar, Publicatiebl
 | **Live** | Commission Work Programme | `commission_work_programme` |
 | **Live** | EP Legislative Observatory | `ep_legislative_observatory` |
 | **Live** | EP Open Data | `ep_open_data` |
-| **Live (partial)** | Council Public Register | `council_register` |
+| **Live (proxy / partial)** | Council Public Register | `council_register` |
 | **Live** | Delegated Acts Register | `delegated_acts_register` |
-| **Live (partial)** | Comitology Register | `comitology_register` |
+| **Live (proxy / partial)** | Comitology Register | `comitology_register` |
+
+> Proxy-bronnen mogen nooit als volledige register-dekking worden gepresenteerd. Zie `EU_SOURCES.md` § Proxy-policy.
 
 ---
 
@@ -178,7 +180,25 @@ Dossiers (`LegislativeDossier`) in live-modus: **automatisch aangemaakt** bij sy
 
 ---
 
-## Geïmplementeerde code-wijzigingen (2026-07-29)
+## Geïmplementeerde code-wijzigingen (2026-08-07 bronfix)
+
+| Bestand | Wijziging |
+|---------|-----------|
+| `src/lib/sources/eu/cellar-extended-sparql.ts` | DELEG: `REG_DEL`/`DIR_DEL`/`DEC_DEL` i.p.v. `CONTAINS("DELEG")`; comitology: expliciete `REG_IMPL`/`DEC_IMPL` codes |
+| `src/lib/sources/eu/ep-open-data-client.ts` | OJ-citatie-filter (`isOjActCitationContext`); EP 429-retry met backoff |
+| `src/lib/sources/eu/cellar-sparql.ts` | Cellar procedure-extractie: geen bare `YYYY/NNNN` uit OJ-nummers; compacte SIG-titels |
+| `src/lib/eu/ingestion.ts` | SIG-regex uitgebreid (`L_202690673SIG`); proxy_noise soepeler voor lange titels |
+| `src/lib/eu/identifiers.ts` | CELEX rectificaties `32023R2782R(03)` herkennen |
+| `src/lib/sources/eu/have-your-say.ts` | ACTIVE + CLOSED standaard; error status bij failures |
+| `scripts/probe-eu-sources.mts` | Read-only bron-probe (geen DB-writes) |
+| `scripts/test-eu-identifiers.mts` | Uitgebreide offline tests incl. proxy keep-cases |
+| `package.json` | `test:eu-identifiers`, `probe:eu-sources` scripts |
+
+**Verify:** `npm run test:eu-identifiers` → exit 0; `npm run probe:eu-sources -- delegated_acts_register` → fetched > 0.
+
+---
+
+## Geïmplementeerde code-wijzigingen (2026-08-05 / 2026-07-29)
 
 | Bestand | Wijziging |
 |---------|-----------|

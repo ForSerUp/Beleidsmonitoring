@@ -1,3 +1,9 @@
+import {
+  celexNumbersMatch,
+  comNumbersMatch,
+  isPlausibleProcedureId,
+  procedureIdsMatch,
+} from "@/lib/eu/identifiers";
 import type {
   Document,
   DossierDocumentLink,
@@ -69,6 +75,14 @@ export interface DossierMatchCandidate {
 /** Minimum keyword-overlap score to even suggest a (low-confidence) match. */
 const KEYWORD_MATCH_THRESHOLD = 0.28;
 
+function pushUnique(
+  candidates: DossierMatchCandidate[],
+  candidate: DossierMatchCandidate,
+): void {
+  if (candidates.some((c) => c.dossierId === candidate.dossierId)) return;
+  candidates.push(candidate);
+}
+
 /**
  * Returns candidate dossier matches for a single document, best first.
  * Identifier matches (procedure-ID/CELEX/COM-number) are exact and scored
@@ -80,38 +94,31 @@ export function matchDocumentToDossiers(
 ): DossierMatchCandidate[] {
   const candidates: DossierMatchCandidate[] = [];
   const docTitleWords = titleWords(document.title);
+  const docHasProcedure = isPlausibleProcedureId(document.procedureId);
 
   for (const dossier of dossiers) {
     if (
-      document.procedureId &&
-      dossier.procedureId &&
-      document.procedureId.toLowerCase() === dossier.procedureId.toLowerCase()
+      docHasProcedure &&
+      isPlausibleProcedureId(dossier.procedureId) &&
+      procedureIdsMatch(document.procedureId, dossier.procedureId)
     ) {
-      candidates.push({
+      pushUnique(candidates, {
         dossierId: dossier.id,
         confidence: 0.98,
         matchedBy: "procedure_id",
       });
       continue;
     }
-    if (
-      document.celexNumber &&
-      dossier.celexNumber &&
-      document.celexNumber.toLowerCase() === dossier.celexNumber.toLowerCase()
-    ) {
-      candidates.push({
+    if (celexNumbersMatch(document.celexNumber, dossier.celexNumber)) {
+      pushUnique(candidates, {
         dossierId: dossier.id,
         confidence: 0.95,
         matchedBy: "celex",
       });
       continue;
     }
-    if (
-      document.comNumber &&
-      dossier.comNumber &&
-      document.comNumber.toLowerCase() === dossier.comNumber.toLowerCase()
-    ) {
-      candidates.push({
+    if (comNumbersMatch(document.comNumber, dossier.comNumber)) {
+      pushUnique(candidates, {
         dossierId: dossier.id,
         confidence: 0.9,
         matchedBy: "com_number",
@@ -119,42 +126,51 @@ export function matchDocumentToDossiers(
       continue;
     }
 
+    let matchedIdentifier = false;
     for (const identifier of dossier.identifiers) {
-      if (identifier.type === "celex" && document.celexNumber) {
-        if (identifier.value.toLowerCase() === document.celexNumber.toLowerCase()) {
-          candidates.push({
-            dossierId: dossier.id,
-            confidence: 0.95,
-            matchedBy: "celex",
-          });
-          break;
-        }
+      if (
+        identifier.type === "celex" &&
+        celexNumbersMatch(document.celexNumber, identifier.value)
+      ) {
+        pushUnique(candidates, {
+          dossierId: dossier.id,
+          confidence: 0.95,
+          matchedBy: "celex",
+        });
+        matchedIdentifier = true;
+        break;
       }
-      if (identifier.type === "com_number" && document.comNumber) {
-        if (identifier.value.toLowerCase() === document.comNumber.toLowerCase()) {
-          candidates.push({
-            dossierId: dossier.id,
-            confidence: 0.9,
-            matchedBy: "com_number",
-          });
-          break;
-        }
+      if (
+        identifier.type === "com_number" &&
+        comNumbersMatch(document.comNumber, identifier.value)
+      ) {
+        pushUnique(candidates, {
+          dossierId: dossier.id,
+          confidence: 0.9,
+          matchedBy: "com_number",
+        });
+        matchedIdentifier = true;
+        break;
       }
-      if (identifier.type === "procedure_id" && document.procedureId) {
-        if (identifier.value.toLowerCase() === document.procedureId.toLowerCase()) {
-          candidates.push({
-            dossierId: dossier.id,
-            confidence: 0.98,
-            matchedBy: "procedure_id",
-          });
-          break;
-        }
+      if (
+        identifier.type === "procedure_id" &&
+        docHasProcedure &&
+        procedureIdsMatch(document.procedureId, identifier.value)
+      ) {
+        pushUnique(candidates, {
+          dossierId: dossier.id,
+          confidence: 0.98,
+          matchedBy: "procedure_id",
+        });
+        matchedIdentifier = true;
+        break;
       }
     }
+    if (matchedIdentifier) continue;
 
     const overlap = jaccard(docTitleWords, titleWords(dossier.title));
     if (overlap >= KEYWORD_MATCH_THRESHOLD) {
-      candidates.push({
+      pushUnique(candidates, {
         dossierId: dossier.id,
         confidence: Math.round(overlap * 100) / 100,
         matchedBy: "keyword",

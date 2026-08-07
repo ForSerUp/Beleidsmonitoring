@@ -90,7 +90,7 @@ export const delegatedActsRegisterAdapter: DocumentSourceAdapter = {
       enabled: true,
       monitoringArea: "EU",
       connectionNote:
-        "Live via Cellar SPARQL (DELEG resource types). Regdel-portal heeft geen publieke bulk-REST; CELEX/EUR-Lex-link waar beschikbaar.",
+        "Live via Cellar SPARQL (REG_DEL / DIR_DEL / DEC_DEL). Regdel-portal heeft geen publieke bulk-REST; CELEX/EUR-Lex-link waar beschikbaar.",
       syncFrequencyMinutes: 720,
       accessMethod: "cellar_sparql",
       reliability: "medium",

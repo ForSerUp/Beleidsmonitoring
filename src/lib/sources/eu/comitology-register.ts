@@ -14,45 +14,56 @@ const syncState = {
   lastError: null as string | null,
 };
 
+const PROXY_NOTE =
+  "Proxy (niet het Comitology-portaal): Cellar IMPL-werken. Portaal heeft geen open bulk-API — geen volledige primaire coverage.";
+
 export async function fetchComitologyDocuments(options?: {
   dateFrom?: string;
   since?: string;
   historical?: boolean;
   page?: number;
 }): Promise<Document[]> {
-  const dateFrom = resolveEuSyncDateFrom(options);
-  const page = options?.page ?? 1;
-  const pageSize = 50;
-  const offset = (page - 1) * pageSize;
+  try {
+    const dateFrom = resolveEuSyncDateFrom(options);
+    const page = options?.page ?? 1;
+    const pageSize = 50;
+    const offset = (page - 1) * pageSize;
 
-  const documents = await fetchCellarExtendedDocuments({
-    source: "comitology_register",
-    queryBuilder: buildComitologyQuery,
-    dateFrom,
-    limit: pageSize,
-    offset,
-    documentTypeOverride: "comitology_document" as EuDocumentType,
-    organisation: "Europese Commissie",
-  });
+    const documents = await fetchCellarExtendedDocuments({
+      source: "comitology_register",
+      queryBuilder: buildComitologyQuery,
+      dateFrom,
+      limit: pageSize,
+      offset,
+      documentTypeOverride: "comitology_document" as EuDocumentType,
+      organisation: "Europese Commissie",
+    });
 
-  const enriched = documents.map((doc) => ({
-    ...doc,
-    actId: doc.celexNumber ?? doc.externalId,
-    legislativeStage: "implementing_acts" as const,
-    euStatus: "in_progress" as const,
-    metadata: {
-      ...doc.metadata,
-      accessMethod: "cellar_sparql_impl",
-      comitologyPortalUrl: "https://comitology-register.ec.europa.eu/",
-      reliabilityNote:
-        "Comitology-portaal heeft geen stabiele bulk-API; IMPL-werken via Cellar als proxy.",
-    },
-  }));
+    const enriched = documents.map((doc) => ({
+      ...doc,
+      actId: doc.celexNumber ?? doc.externalId,
+      legislativeStage: "implementing_acts" as const,
+      accessStatus: "metadata_only" as const,
+      euStatus: "metadata_only" as const,
+      metadata: {
+        ...doc.metadata,
+        accessMethod: "cellar_sparql_impl_proxy",
+        coverageScope: "proxy",
+        comitologyPortalUrl: "https://comitology-register.ec.europa.eu/",
+        reliabilityNote: PROXY_NOTE,
+      },
+    }));
 
-  syncState.lastSync = new Date().toISOString();
-  syncState.lastCount = enriched.length;
-  syncState.lastError = null;
-  return enriched;
+    syncState.lastSync = new Date().toISOString();
+    syncState.lastCount = enriched.length;
+    syncState.lastError = null;
+    return enriched;
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Comitology proxy sync mislukt";
+    syncState.lastError = message;
+    throw error;
+  }
 }
 
 export const comitologyRegisterAdapter: DocumentSourceAdapter = {
@@ -89,8 +100,7 @@ export const comitologyRegisterAdapter: DocumentSourceAdapter = {
       errorMessage: syncState.lastError,
       enabled: true,
       monitoringArea: "EU",
-      connectionNote:
-        "Gedeeltelijk live: Cellar SPARQL (IMPL resource types). Comitology-register zelf heeft geen open bulk-endpoint.",
+      connectionNote: PROXY_NOTE,
       syncFrequencyMinutes: 720,
       accessMethod: "cellar_sparql_impl_proxy",
       reliability: "partial",

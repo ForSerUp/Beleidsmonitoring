@@ -1,4 +1,10 @@
 import {
+  celexNumbersMatch,
+  comNumbersMatch,
+  isPlausibleProcedureId,
+  procedureIdsMatch,
+} from "@/lib/eu/identifiers";
+import {
   getDocumentsForDossier,
   getEuDocuments,
   getEuDossierById,
@@ -17,24 +23,16 @@ import type {
   LegislativeStage,
 } from "@/lib/types";
 
-function normalizeProcedureId(value: string | null | undefined): string | null {
-  if (!value?.trim()) return null;
-  return value.trim().toLowerCase();
-}
-
 function documentsMatchIdentifiers(a: Document, b: Document): boolean {
-  const procA = normalizeProcedureId(a.procedureId);
-  const procB = normalizeProcedureId(b.procedureId);
-  if (procA && procB && procA === procB) return true;
-
-  const celexA = a.celexNumber?.trim().toLowerCase();
-  const celexB = b.celexNumber?.trim().toLowerCase();
-  if (celexA && celexB && celexA === celexB) return true;
-
-  const comA = a.comNumber?.trim().toLowerCase();
-  const comB = b.comNumber?.trim().toLowerCase();
-  if (comA && comB && comA === comB) return true;
-
+  if (
+    isPlausibleProcedureId(a.procedureId) &&
+    isPlausibleProcedureId(b.procedureId) &&
+    procedureIdsMatch(a.procedureId, b.procedureId)
+  ) {
+    return true;
+  }
+  if (celexNumbersMatch(a.celexNumber, b.celexNumber)) return true;
+  if (comNumbersMatch(a.comNumber, b.comNumber)) return true;
   return false;
 }
 
@@ -51,26 +49,23 @@ function findDossierForDocument(document: Document): LegislativeDossier | null {
     if (linked) return linked;
   }
 
-  const proc = normalizeProcedureId(document.procedureId);
-  if (proc) {
-    const byProc = getEuDossiers().find(
-      (d) => normalizeProcedureId(d.procedureId) === proc,
+  if (isPlausibleProcedureId(document.procedureId)) {
+    const byProc = getEuDossiers().find((d) =>
+      procedureIdsMatch(d.procedureId, document.procedureId),
     );
     if (byProc) return byProc;
   }
 
-  const celex = document.celexNumber?.trim().toLowerCase();
-  if (celex) {
-    const byCelex = getEuDossiers().find(
-      (d) => d.celexNumber?.trim().toLowerCase() === celex,
+  if (document.celexNumber?.trim()) {
+    const byCelex = getEuDossiers().find((d) =>
+      celexNumbersMatch(d.celexNumber, document.celexNumber),
     );
     if (byCelex) return byCelex;
   }
 
-  const com = document.comNumber?.trim().toLowerCase();
-  if (com) {
-    const byCom = getEuDossiers().find(
-      (d) => d.comNumber?.trim().toLowerCase() === com,
+  if (document.comNumber?.trim()) {
+    const byCom = getEuDossiers().find((d) =>
+      comNumbersMatch(d.comNumber, document.comNumber),
     );
     if (byCom) return byCom;
   }
@@ -145,7 +140,7 @@ export function resolveEuDocumentContext(document: Document): EuDocumentContext 
     dossier?.currentStage ?? document.legislativeStage ?? null;
 
   const hasIdentifiers = Boolean(
-    document.procedureId?.trim() ||
+    isPlausibleProcedureId(document.procedureId) ||
       document.celexNumber?.trim() ||
       document.comNumber?.trim(),
   );

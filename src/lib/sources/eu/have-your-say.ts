@@ -145,53 +145,60 @@ export async function fetchHaveYourSayDocuments(options?: {
   since?: string;
   historical?: boolean;
 }): Promise<Document[]> {
-  // Adapter pages are 1-based; HYS API is 0-based.
-  const page = Math.max(0, (options?.page ?? 1) - 1);
-  const dateFromMs = options?.since
-    ? new Date(options.since).getTime()
-    : options?.dateFrom
-      ? new Date(options.dateFrom).getTime()
-      : options?.historical
-        ? new Date(resolveEuSyncDateFrom({ historical: true })).getTime()
-        : new Date(resolveEuSyncDateFrom()).getTime();
+  try {
+    // Adapter pages are 1-based; HYS API is 0-based.
+    const page = Math.max(0, (options?.page ?? 1) - 1);
+    const dateFromMs = options?.since
+      ? new Date(options.since).getTime()
+      : options?.dateFrom
+        ? new Date(options.dateFrom).getTime()
+        : options?.historical
+          ? new Date(resolveEuSyncDateFrom({ historical: true })).getTime()
+          : new Date(resolveEuSyncDateFrom()).getTime();
 
-  // Always include CLOSED so a 2-year window matches NL-scale archive coverage.
-  const statuses = ["ACTIVE", "CLOSED"] as const;
-  const documents: Document[] = [];
+    // Always include CLOSED so a 2-year window matches NL-scale archive coverage.
+    const statuses = ["ACTIVE", "CLOSED"] as const;
+    const documents: Document[] = [];
 
-  for (const status of statuses) {
-    const params = new URLSearchParams({
-      language: "EN",
-      page: String(page),
-      size: "50",
-      initiativeStatuses: status,
-    });
+    for (const status of statuses) {
+      const params = new URLSearchParams({
+        language: "EN",
+        page: String(page),
+        size: "50",
+        initiativeStatuses: status,
+      });
 
-    const response = await fetch(`${HYS_SEARCH_API}?${params.toString()}`, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(30_000),
-    });
+      const response = await fetch(`${HYS_SEARCH_API}?${params.toString()}`, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(30_000),
+      });
 
-    if (!response.ok) {
-      throw new Error(`Have Your Say API HTTP ${response.status}`);
+      if (!response.ok) {
+        throw new Error(`Have Your Say API HTTP ${response.status}`);
+      }
+
+      const payload = (await response.json()) as HysSearchResponse;
+      const initiatives = payload.initiativeResultDtoPage?.content ?? [];
+      documents.push(
+        ...initiatives
+          .map(normalizeInitiative)
+          .filter((doc) => {
+            if (dateFromMs === null) return true;
+            return new Date(doc.publishedAt).getTime() >= dateFromMs;
+          }),
+      );
     }
 
-    const payload = (await response.json()) as HysSearchResponse;
-    const initiatives = payload.initiativeResultDtoPage?.content ?? [];
-    documents.push(
-      ...initiatives
-        .map(normalizeInitiative)
-        .filter((doc) => {
-          if (dateFromMs === null) return true;
-          return new Date(doc.publishedAt).getTime() >= dateFromMs;
-        }),
-    );
+    lastSync = new Date().toISOString();
+    lastCount = documents.length;
+    lastError = null;
+    return documents;
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Have Your Say sync mislukt";
+    lastError = message;
+    throw error instanceof Error ? error : new Error(message);
   }
-
-  lastSync = new Date().toISOString();
-  lastCount = documents.length;
-  lastError = null;
-  return documents;
 }
 
 /** Targeted Have Your Say search for dossier enrichment (ACTIVE + CLOSED initiatives). */
@@ -289,7 +296,7 @@ export const haveYourSayAdapter: DocumentSourceAdapter = {
       enabled: true,
       monitoringArea: "EU",
       connectionNote:
-        "Live via Better Regulation Portal API (brpapi/searchInitiatives). Standaard ACTIVE; historische sync voegt CLOSED toe.",
+        "Live via Better Regulation Portal API (brpapi/searchInitiatives). Haalt ACTIVE + CLOSED op; datumfilter via sync-window (~2 jaar).",
       syncFrequencyMinutes: 360,
       accessMethod: "rest_api",
       reliability: "high",

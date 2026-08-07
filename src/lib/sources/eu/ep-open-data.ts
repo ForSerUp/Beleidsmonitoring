@@ -121,39 +121,46 @@ export async function fetchEpOpenDataDocuments(options?: {
   historical?: boolean;
   page?: number;
 }): Promise<Document[]> {
-  const dateFrom = resolveEuSyncDateFrom(options);
-  // EP Open Data requires a year filter — walk every year in the sync window
-  // (previously only the dateFrom year was fetched, which hid ~1–2 years of docs).
-  const years = yearsInEuSyncWindow(dateFrom);
-  const page = options?.page ?? 1;
-  const limit = EP_DOC_PAGE_SIZE;
-  const offset = (page - 1) * limit;
+  try {
+    const dateFrom = resolveEuSyncDateFrom(options);
+    // EP Open Data requires a year filter — walk every year in the sync window
+    // (previously only the dateFrom year was fetched, which hid ~1–2 years of docs).
+    const years = yearsInEuSyncWindow(dateFrom);
+    const page = options?.page ?? 1;
+    const limit = EP_DOC_PAGE_SIZE;
+    const offset = (page - 1) * limit;
 
-  const listRows: Array<{ row: EpOpenDataRow; endpoint: (typeof EP_DOC_ENDPOINTS)[number] }> =
-    [];
-  const seen = new Set<string>();
+    const listRows: Array<{ row: EpOpenDataRow; endpoint: (typeof EP_DOC_ENDPOINTS)[number] }> =
+      [];
+    const seen = new Set<string>();
 
-  for (const year of years) {
-    for (const endpoint of EP_DOC_ENDPOINTS) {
-      const rows = await fetchEpOpenData(endpoint, { year, limit, offset });
-      for (const row of rows) {
-        const key = row.identifier ?? row.id;
-        if (!key || seen.has(String(key))) continue;
-        seen.add(String(key));
-        listRows.push({ row, endpoint });
+    for (const year of years) {
+      for (const endpoint of EP_DOC_ENDPOINTS) {
+        const rows = await fetchEpOpenData(endpoint, { year, limit, offset });
+        for (const row of rows) {
+          const key = row.identifier ?? row.id;
+          if (!key || seen.has(String(key))) continue;
+          seen.add(String(key));
+          listRows.push({ row, endpoint });
+        }
       }
     }
+
+    const enrichedRows = await enrichEpOpenDataRows(listRows.map((item) => item.row));
+    const documents = enrichedRows.map((row, index) =>
+      normalizeEpDocument(row, listRows[index]?.endpoint ?? "committee-documents"),
+    );
+
+    syncState.lastSync = new Date().toISOString();
+    syncState.lastCount = documents.length;
+    syncState.lastError = null;
+    return documents;
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "EP Open Data sync mislukt";
+    syncState.lastError = message;
+    throw error instanceof Error ? error : new Error(message);
   }
-
-  const enrichedRows = await enrichEpOpenDataRows(listRows.map((item) => item.row));
-  const documents = enrichedRows.map((row, index) =>
-    normalizeEpDocument(row, listRows[index]?.endpoint ?? "committee-documents"),
-  );
-
-  syncState.lastSync = new Date().toISOString();
-  syncState.lastCount = documents.length;
-  syncState.lastError = null;
-  return documents;
 }
 
 export const epOpenDataAdapter: DocumentSourceAdapter = {

@@ -222,6 +222,8 @@ export async function syncEuSource(
 export async function syncAllEuSources(
   options?: EuSyncWindowOptions,
 ): Promise<EuSyncResult[]> {
+  // Per-source try/catch: one failing adapter never aborts the remaining set.
+  // Sync is idempotent via filter → dedup → upsert on stable external ids.
   const results: EuSyncResult[] = [];
   for (const adapter of LIVE_EU_ADAPTERS) {
     try {

@@ -8,9 +8,18 @@
     "start": "next start",
     "lint": "eslint",
     "check-env": "node scripts/check-env.mjs",
-    "test:archive-health": "tsx scripts/test-archive-health.mts",
-    "archive:backfill-2y": "tsx scripts/run-2year-backfill.mts",
-    "archive:incremental": "tsx scripts/run-archive-backfill.mts --mode=incremental --source=tweede_kamer"
+    "test:archive-health": "npx tsx scripts/test-archive-health.mts",
+    "test:archive-recall": "npx tsx scripts/test-archive-recall.mts",
+    "test:expand-fts": "npx tsx scripts/test-expand-fts-query.mts",
+    "archive:baseline": "npx tsx scripts/measure-archive-baseline.mts",
+    "archive:backfill-2y": "npx tsx scripts/run-2year-backfill.mts",
+    "archive:worker": "npx tsx scripts/run-archive-worker.mts",
+    "archive:incremental": "npx tsx scripts/run-archive-backfill.mts --mode=incremental --source=tweede_kamer",
+    "test:nl-search": "npx tsx scripts/test-nl-search-regression.mts",
+    "test:nl-dedup": "npx tsx scripts/test-nl-dedup.mts",
+    "test:eu-identifiers": "npx tsx scripts/test-eu-identifiers.mts",
+    "probe:eu-sources": "npx tsx scripts/probe-eu-sources.mts",
+    "probe:fts-overload": "npx tsx scripts/probe-fts-overload.mts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.5.7",

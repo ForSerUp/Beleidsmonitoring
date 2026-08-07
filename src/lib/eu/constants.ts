@@ -90,7 +90,7 @@ export const EU_SOURCE_CONNECTION_NOTES: Record<EuropeanSource, string | null> =
   commission_work_programme:
     "Live: Cellar SPARQL (COM/ANN met ‘work programme’ in titel). Geen aparte CWP bulk-API.",
   have_your_say:
-    "Live: Better Regulation Portal API. Standaard ACTIVE; historische sync voegt CLOSED toe.",
+    "Live: Better Regulation Portal API. ACTIVE + CLOSED binnen sync-window (~2 jaar).",
   eur_lex:
     "Live: Cellar SPARQL — Commissievoorstellen (PROP/COM/SWD). Default ~2 jaar; historisch via EU_HISTORY_YEARS.",
   cellar:
@@ -100,11 +100,11 @@ export const EU_SOURCE_CONNECTION_NOTES: Record<EuropeanSource, string | null> =
   ep_open_data:
     "Live: EP Open Data v2 (commissie-, plenum- en aangenomen teksten). Jaarfilter verplicht.",
   council_register:
-    "Gedeeltelijk: Cellar NOTE-proxy. Raad SPARQL/register blokkeert server-toegang.",
+    "Proxy (partial): Cellar NOTE — niet het officiële Raad-register. Geen volledige primaire coverage.",
   delegated_acts_register:
-    "Live: Cellar SPARQL (DELEG types). Regdel-portal zonder publieke bulk-REST.",
+    "Live: Cellar SPARQL (REG_DEL / DIR_DEL / DEC_DEL). Regdel-portal zonder publieke bulk-REST.",
   comitology_register:
-    "Gedeeltelijk: Cellar SPARQL (IMPL types). Comitology-portaal zonder open bulk-endpoint.",
+    "Proxy (partial): Cellar REG_IMPL/DEC_IMPL/DIR_IMPL — niet het Comitology-portaal. Geen volledige primaire coverage.",
   official_journal:
     "Live: Cellar SPARQL — Publicatieblad. SIG-only zonder CELEX/titel wordt afgewezen.",
 };

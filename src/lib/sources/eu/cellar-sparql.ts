@@ -6,13 +6,14 @@ import type {
   LegislativeStage,
 } from "@/lib/types";
 import { resolveEuSyncDateFrom } from "@/lib/eu/history-config";
+import { extractProcedureIdFromText } from "@/lib/sources/eu/ep-open-data-client";
 import { toIsoDate } from "@/lib/sources/normalize";
 
 export const CELLAR_SPARQL_ENDPOINT =
   "https://publications.europa.eu/webapi/rdf/sparql";
 
 /** Bump when EU Cellar normalization/enrichment changes — clears stale localStorage. */
-export const EU_CELLAR_ADAPTER_VERSION = 3;
+export const EU_CELLAR_ADAPTER_VERSION = 5;
 
 const RESOURCE_TYPE_BASE =
   "http://publications.europa.eu/resource/authority/resource-type";
@@ -84,10 +85,10 @@ function resourceTypeCode(typeUri: string | undefined): string | null {
   return parts[parts.length - 1] ?? null;
 }
 
-/** Internal Publications Office identifiers like `L_202690629_SIG`. */
+/** Internal Publications Office identifiers like `L_202690629_SIG` / `L_202690673SIG`. */
 export function isInternalSigTitle(value: string | undefined | null): boolean {
   if (!value?.trim()) return false;
-  return /^[LC]_\d+(_\d+)?_SIG$/i.test(value.trim());
+  return /^[LC]_\d+(_\d+)?(_)?SIG$/i.test(value.trim());
 }
 
 function cleanTitle(value: string | undefined | null): string | null {
@@ -167,8 +168,13 @@ function mapResourceTypeToEuDocumentType(code: string | null): EuDocumentType {
       return "council_document";
     default: {
       const upper = code?.toUpperCase() ?? "";
-      if (upper.includes("DELEG")) return "delegated_act";
-      if (upper.includes("IMPL")) return "implementing_act";
+      // Cellar codes are REG_DEL / DIR_DEL (not *DELEG*) and REG_IMPL / DEC_IMPL.
+      if (upper.includes("DELEG") || /(^|_)DEL(_|$)/.test(upper)) {
+        return "delegated_act";
+      }
+      if (/(^|_)IMPL(_|$)/.test(upper) || upper.includes("IMPL")) {
+        return "implementing_act";
+      }
       if (upper.includes("NOTE")) return "council_document";
       return "com_document";
     }
@@ -531,6 +537,13 @@ export function normalizeCellarRow(
       : [titleEn !== title ? titleEn : null, comNumber, celex, ojRefLabel]
           .filter(Boolean)
           .join(" · ") || title;
+  // Cellar titles often cite OJ act numbers (`(EU) 2015/2302`) — never treat
+  // bare year/number as OEIL procedure ids. Only accept typed procedure refs.
+  const procedureId = extractProcedureIdFromText(
+    [title, titleEn, titleNl, summary, comNumber].filter(Boolean).join(" "),
+    null,
+    { allowBare: false },
+  );
 
   return {
     id: `${source}-${externalId}`,
@@ -553,7 +566,16 @@ export function normalizeCellarRow(
         ? "Publications Office"
         : "Europese Commissie",
     summary,
-    bodyText: [title, titleEn, titleNl, celex, comNumber, ojRefLabel, typeCode]
+    bodyText: [
+      title,
+      titleEn,
+      titleNl,
+      celex,
+      comNumber,
+      procedureId,
+      ojRefLabel,
+      typeCode,
+    ]
       .filter(Boolean)
       .join(". "),
     sourceUrl: htmlUrl,
@@ -571,12 +593,14 @@ export function normalizeCellarRow(
       ...(ojRefLabel ? { ojReference: ojRefLabel } : {}),
       ...(originalTitle ? { originalTitle } : {}),
       ...(row.sameAs ? { cellarSameAs: row.sameAs } : {}),
+      ...(procedureId ? { extractedProcedureId: procedureId } : {}),
     },
     createdAt: publishedAt,
     monitoringArea: "EU",
     celexNumber: celex,
     comNumber,
     cellarUuid,
+    procedureId: procedureId ?? undefined,
     legislativeStage: mapToLegislativeStage(documentType),
     procedureType:
       documentType === "commission_proposal"

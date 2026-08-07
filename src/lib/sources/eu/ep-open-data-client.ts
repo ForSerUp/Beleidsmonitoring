@@ -53,6 +53,10 @@ const EP_PROCEDURE_BARE_RE = /\b((?:19|20)\d{2}\/\d{1,4})\b/;
 const NL_LANG_URI = /\/language\/(?:NLD|DUTCH|NL)\b/i;
 const EN_LANG_URI = /\/language\/ENG\b/i;
 
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function fetchEpOpenData(
   path: string,
   params: Record<string, string | number | undefined>,
@@ -65,17 +69,35 @@ export async function fetchEpOpenData(
   }
 
   const url = `${EP_OPEN_DATA_BASE}/${path}?${search.toString()}`;
-  const response = await fetch(url, {
-    headers: { Accept: "application/ld+json" },
-    signal: AbortSignal.timeout(45_000),
-  });
+  const maxAttempts = 4;
+  let lastStatus = 0;
 
-  if (!response.ok) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const response = await fetch(url, {
+      headers: { Accept: "application/ld+json" },
+      signal: AbortSignal.timeout(45_000),
+    });
+    lastStatus = response.status;
+
+    if (response.ok) {
+      const payload = (await response.json()) as EpOpenDataResponse;
+      return payload.data ?? [];
+    }
+
+    // EP Open Data rate-limits aggressive multi-year/year×endpoint walks.
+    if ((response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
+      const retryAfter = Number(response.headers.get("retry-after"));
+      const backoffMs = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 20_000)
+        : Math.min(1_500 * 2 ** (attempt - 1), 12_000);
+      await sleep(backoffMs);
+      continue;
+    }
+
     throw new Error(`EP Open Data HTTP ${response.status} (${path})`);
   }
 
-  const payload = (await response.json()) as EpOpenDataResponse;
-  return payload.data ?? [];
+  throw new Error(`EP Open Data HTTP ${lastStatus || 429} (${path})`);
 }
 
 /** True when a string is an EP document reference, not a human-readable title. */
@@ -161,17 +183,63 @@ function isPlausibleProcedureId(value: string): boolean {
   return year >= 1990 && year <= current + 2;
 }
 
-/** Prefer typed OEIL ids (`YYYY/NNNN(COD)`) over bare `YYYY/NNNN`; reject C-doc lookalikes. */
+/**
+ * True when `YYYY/NNNN` sits inside an OJ / legal-act citation such as
+ * `(EU) 2015/2302` or `Regulation (EU) No 2018/274` — those are act numbers,
+ * not OEIL procedure ids.
+ */
+export function isOjActCitationContext(
+  text: string,
+  matchIndex: number,
+): boolean {
+  const before = text.slice(Math.max(0, matchIndex - 40), matchIndex);
+  if (
+    /\((?:EU|EEG|EG|EEC|EC|Euratom|EU,\s*Euratom)(?:\s*,\s*Euratom)?\)\s*(?:No\.?|nr\.?|nummer)?\s*$/i.test(
+      before,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:verordening|richtlijn|besluit|regulation|directive|decision|uitvoeringsverordening|gedelegeerde)\b[\s\S]{0,24}$/i.test(
+      before,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface ExtractProcedureIdOptions {
+  /** When false, only typed OEIL ids (`YYYY/NNNN(COD)`) are accepted. */
+  allowBare?: boolean;
+}
+
+/** Prefer typed OEIL ids (`YYYY/NNNN(COD)`) over bare `YYYY/NNNN`; reject OJ act citations. */
 export function extractProcedureIdFromText(
   text: string,
   processType?: string | null,
+  options?: ExtractProcedureIdOptions,
 ): string | null {
-  const typed = text.match(EP_PROCEDURE_TYPED_RE)?.[1];
-  if (typed && isPlausibleProcedureId(typed)) {
+  const allowBare = options?.allowBare !== false;
+
+  const typedRe = new RegExp(EP_PROCEDURE_TYPED_RE.source, "gi");
+  let typedMatch: RegExpExecArray | null;
+  while ((typedMatch = typedRe.exec(text)) !== null) {
+    const typed = typedMatch[1];
+    if (!typed || !isPlausibleProcedureId(typed)) continue;
+    if (isOjActCitationContext(text, typedMatch.index)) continue;
     return typed.replace(/^(\d{4})-(\d+)/, "$1/$2");
   }
-  const bare = text.match(EP_PROCEDURE_BARE_RE)?.[1];
-  if (bare && isPlausibleProcedureId(bare)) {
+
+  if (!allowBare) return null;
+
+  const bareRe = new RegExp(EP_PROCEDURE_BARE_RE.source, "g");
+  let bareMatch: RegExpExecArray | null;
+  while ((bareMatch = bareRe.exec(text)) !== null) {
+    const bare = bareMatch[1];
+    if (!bare || !isPlausibleProcedureId(bare)) continue;
+    if (isOjActCitationContext(text, bareMatch.index)) continue;
     return formatEpProcedureId(bare, processType);
   }
   return null;

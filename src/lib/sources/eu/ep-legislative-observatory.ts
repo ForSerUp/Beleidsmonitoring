@@ -85,34 +85,43 @@ export async function fetchEpObservatoryDocuments(options?: {
   historical?: boolean;
   page?: number;
 }): Promise<Document[]> {
-  const dateFrom = resolveEuSyncDateFrom(options);
-  const years = yearsInEuSyncWindow(dateFrom);
-  const page = options?.page ?? 1;
-  const limit = EP_PROCEDURE_PAGE_SIZE;
-  const offset = (page - 1) * limit;
+  try {
+    const dateFrom = resolveEuSyncDateFrom(options);
+    const years = yearsInEuSyncWindow(dateFrom);
+    const page = options?.page ?? 1;
+    const limit = EP_PROCEDURE_PAGE_SIZE;
+    const offset = (page - 1) * limit;
 
-  const seen = new Set<string>();
-  const documents: Document[] = [];
+    const seen = new Set<string>();
+    const documents: Document[] = [];
 
-  for (const year of years) {
-    const rows = await fetchEpOpenData("procedures", {
-      year,
-      limit,
-      offset,
-    });
-    for (const row of rows) {
-      if (!row.process_id && !row.label) continue;
-      const key = String(row.process_id ?? row.identifier ?? row.id ?? row.label);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      documents.push(normalizeProcedure(row));
+    for (const year of years) {
+      const rows = await fetchEpOpenData("procedures", {
+        year,
+        limit,
+        offset,
+      });
+      for (const row of rows) {
+        if (!row.process_id && !row.label) continue;
+        const key = String(row.process_id ?? row.identifier ?? row.id ?? row.label);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        documents.push(normalizeProcedure(row));
+      }
     }
-  }
 
-  syncState.lastSync = new Date().toISOString();
-  syncState.lastCount = documents.length;
-  syncState.lastError = null;
-  return documents;
+    syncState.lastSync = new Date().toISOString();
+    syncState.lastCount = documents.length;
+    syncState.lastError = null;
+    return documents;
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : "EP Legislative Observatory sync mislukt";
+    syncState.lastError = message;
+    throw error instanceof Error ? error : new Error(message);
+  }
 }
 
 export const epLegislativeObservatoryAdapter: DocumentSourceAdapter = {

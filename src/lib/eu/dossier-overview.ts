@@ -1,3 +1,9 @@
+import {
+  celexNumbersMatch,
+  comNumbersMatch,
+  isPlausibleProcedureId,
+  procedureIdsMatch,
+} from "@/lib/eu/identifiers";
 import type {
   Document,
   EuDocumentType,
@@ -299,28 +305,19 @@ export function findRelatedDossiers(
     if (other.id === dossier.id) continue;
 
     if (
-      dossier.procedureId &&
-      dossier.procedureId !== "onbekend" &&
-      other.procedureId === dossier.procedureId
+      isPlausibleProcedureId(dossier.procedureId) &&
+      procedureIdsMatch(dossier.procedureId, other.procedureId)
     ) {
       push(other, "Zelfde procedure");
       continue;
     }
 
-    if (
-      dossier.comNumber &&
-      other.comNumber &&
-      dossier.comNumber.toLowerCase() === other.comNumber.toLowerCase()
-    ) {
+    if (comNumbersMatch(dossier.comNumber, other.comNumber)) {
       push(other, "Zelfde COM-nummer");
       continue;
     }
 
-    if (
-      dossier.celexNumber &&
-      other.celexNumber &&
-      dossier.celexNumber.toLowerCase() === other.celexNumber.toLowerCase()
-    ) {
+    if (celexNumbersMatch(dossier.celexNumber, other.celexNumber)) {
       push(other, "Zelfde CELEX-nummer");
       continue;
     }
