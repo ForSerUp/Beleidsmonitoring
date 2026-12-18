@@ -1,0 +1,49 @@
+/**
+ * Checks the SRU queries the OEP and BWB adapters send for a backfill window:
+ * both bounds present, and OEP limited to the in-scope publication names.
+ * No network: fetch is replaced by a recorder that returns an empty result.
+ * Usage: npx tsx scripts/test-sru-windows.mts
+ */
+import { officieleBekendmakingenAdapter } from "@/lib/sources/officiele-bekendmakingen";
+import { bwbAdapter } from "@/lib/sources/bwb";
+
+const requested: string[] = [];
+globalThis.fetch = (async (input: string | URL | Request) => {
+  requested.push(String(input instanceof Request ? input.url : input));
+  return new Response(
+    "<searchRetrieveResponse><numberOfRecords>0</numberOfRecords><records/></searchRetrieveResponse>",
+    { status: 200, headers: { "content-type": "text/xml" } },
+  );
+}) as typeof fetch;
+
+let failures = 0;
+function check(label: string, ok: boolean, detail?: unknown) {
+  console.log(`${ok ? "PASS" : "FAIL"} ${label}${ok ? "" : ` -> ${JSON.stringify(detail)}`}`);
+  if (!ok) failures += 1;
+}
+function lastQuery(): string {
+  const url = new URL(requested.at(-1) ?? "http://none");
+  return url.searchParams.get("query") ?? "";
+}
+
+const window = { page: 1, dateFrom: "2024-08-01", dateTo: "2024-08-31" };
+
+await officieleBekendmakingenAdapter.fetchDocuments(window);
+const oep = lastQuery();
+check("OEP: ondergrens van het venster", oep.includes("dt.modified>=2024-08-01"), oep);
+check("OEP: bovengrens van het venster", oep.includes("dt.modified<=2024-08-31"), oep);
+for (const name of ["Staatsblad", "Staatscourant", "Tractatenblad"]) {
+  check(`OEP: ${name} in scope`, oep.includes(`w.publicatienaam=="${name}"`), oep);
+}
+check("OEP: decentrale bladen niet in scope", !/Gemeenteblad|Provinciaal blad|Waterschapsblad/.test(oep), oep);
+
+await bwbAdapter.fetchDocuments(window);
+const bwb = lastQuery();
+check("BWB: ondergrens van het venster", bwb.includes("dcterms.modified>=2024-08-01"), bwb);
+check("BWB: bovengrens van het venster", bwb.includes("dcterms.modified<=2024-08-31"), bwb);
+
+await bwbAdapter.fetchDocuments({ page: 1, dateFrom: "2024-08-01" });
+check("BWB incrementeel (geen dateTo): geen bovengrens", !lastQuery().includes("<="), lastQuery());
+
+console.log(failures === 0 ? "\nALLE CHECKS GESLAAGD" : `\n${failures} CHECK(S) GEFAALD`);
+process.exit(failures === 0 ? 0 : 1);
