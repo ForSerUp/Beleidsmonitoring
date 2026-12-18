@@ -20,16 +20,17 @@ const COVERED = [
   "src/lib/archive/jobs/extract-text.ts",
   "src/lib/archive/persist.ts",
   "src/lib/supabase/sync-documents.ts",
-  "supabase/migrations/006_outbox_claim_and_fts_body.sql",
+  "supabase/migrations/009_outbox_integrity.sql",
 ];
-// Expected result per scenario. "pass" = invariant holds; "violation" = a
-// known finding (F1-F3 in SKILL.md). Change an entry only after confirming
-// the code really changed that behavior.
+// Expected result per scenario. "pass" = every property holds; "violation"
+// = a known open finding listed in SKILL.md. Change an entry only after
+// confirming the code really changed that behavior.
 const EXPECTED = {
   Baseline: "pass",
-  PersistFails: "violation",
-  OtherEventTypes: "violation",
-  WorkerCrash: "violation",
+  PersistFails: "pass",
+  OtherEventTypes: "pass",
+  WorkerCrash: "pass",
+  SlowWorkerLease: "pass",
 };
 
 if (!existsSync(jar)) {
@@ -73,7 +74,7 @@ for (const [scenario, expected] of Object.entries(EXPECTED)) {
   const out = `${run.stdout}${run.stderr}`;
   const actual = /No error has been found/.test(out)
     ? "pass"
-    : /Invariant \w+ is violated/.test(out)
+    : /Invariant \w+ is violated|Temporal propert(y|ies) \w* ?was violated|Temporal properties were violated/.test(out)
       ? "violation"
       : "error";
   const ok = actual === expected;

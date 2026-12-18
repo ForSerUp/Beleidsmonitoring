@@ -192,103 +192,74 @@ export async function persistRawRecords(input: {
   return data?.length ?? 0;
 }
 
-export async function enqueueOutbox(
-  eventType: "extract_text" | "index_fts" | "download_asset" | "reconcile",
-  payload: Record<string, unknown>,
-): Promise<string | null> {
-  const ids = await enqueueOutboxBatch([{ eventType, payload }]);
-  return ids[0] ?? null;
-}
+/** The only outbox event type with a consumer (processExtractOutbox). */
+export type ExtractTextPayload = {
+  sourceId: string;
+  externalId: string;
+  documentId: string;
+};
 
-/** Bulk-insert outbox events (avoids N round-trips after large OEP/BWB pages). */
-export async function enqueueOutboxBatch(
-  events: Array<{
-    eventType: "extract_text" | "index_fts" | "download_asset" | "reconcile";
-    payload: Record<string, unknown>;
-  }>,
+/**
+ * Queue text extraction for documents. Goes through `bm_enqueue_outbox`
+ * (migration 009), which skips a document that already has an open
+ * (pending/processing) event, so re-running a window queues nothing twice.
+ * Returns the ids of newly queued events.
+ */
+export async function enqueueExtractText(
+  payloads: ExtractTextPayload[],
 ): Promise<string[]> {
   const supabase = clientOrNull();
-  if (!supabase || events.length === 0) return [];
+  if (!supabase || payloads.length === 0) return [];
 
   const OUTBOX_INSERT_CHUNK = 100;
   const ids: string[] = [];
-  for (let i = 0; i < events.length; i += OUTBOX_INSERT_CHUNK) {
-    const slice = events.slice(i, i + OUTBOX_INSERT_CHUNK);
-    const { data, error } = await supabase
-      .from("bm_outbox_events")
-      .insert(
-        slice.map((event) => ({
-          event_type: event.eventType,
-          payload: event.payload,
-          status: "pending",
-        })),
-      )
-      .select("id");
+  for (let i = 0; i < payloads.length; i += OUTBOX_INSERT_CHUNK) {
+    const events = payloads.slice(i, i + OUTBOX_INSERT_CHUNK).map((payload) => ({
+      event_type: "extract_text",
+      payload,
+      dedupe_key: `extract_text:${payload.sourceId}:${payload.externalId}`,
+    }));
+    const { data, error } = await supabase.rpc("bm_enqueue_outbox", { events });
     if (error) {
-      console.warn("[archive] enqueueOutboxBatch:", error.message);
+      console.warn("[archive] enqueueExtractText:", error.message);
       break;
     }
-    for (const row of data ?? []) {
-      ids.push(row.id as string);
-    }
+    ids.push(...((data as string[] | null) ?? []));
   }
   return ids;
 }
 
-export async function claimOutboxBatch(
+/**
+ * A claim is a lease: a row left in 'processing' longer than this is claimable
+ * again (its worker died). Must exceed the longest processExtractOutbox call;
+ * Vercel routes stop at 300 s, the local worker handles one batch per call.
+ */
+export const OUTBOX_LEASE_SECONDS = 30 * 60;
+
+export async function claimExtractBatch(
   limit = 25,
-): Promise<Array<{ id: string; event_type: string; payload: Record<string, unknown>; attempts: number }>> {
+): Promise<Array<{ id: string; payload: Record<string, unknown>; attempts: number }>> {
   const supabase = clientOrNull();
   if (!supabase) return [];
 
   const { data, error } = await supabase.rpc("bm_claim_outbox_batch", {
     claim_limit: limit,
+    claim_event_type: "extract_text",
+    lease_seconds: OUTBOX_LEASE_SECONDS,
   });
-
-  if (!error && data?.length) {
-    return (data as Array<{
-      id: string;
-      event_type: string;
-      payload: Record<string, unknown>;
-      attempts: number;
-    }>).map((row) => ({
-      id: row.id,
-      event_type: row.event_type,
-      payload: row.payload ?? {},
-      attempts: row.attempts ?? 0,
-    }));
-  }
-
-  if (error && !error.message.includes("bm_claim_outbox_batch")) {
-    console.warn("[archive] claimOutboxBatch rpc:", error.message);
-  }
-
-  // Fallback when migration 006 is not applied yet (single-worker only).
-  const now = new Date().toISOString();
-  const { data: legacy, error: legacyError } = await supabase
-    .from("bm_outbox_events")
-    .select("id, event_type, payload, attempts")
-    .eq("status", "pending")
-    .lte("available_at", now)
-    .order("created_at", { ascending: true })
-    .limit(limit);
-  if (legacyError || !legacy?.length) {
-    if (legacyError) console.warn("[archive] claimOutboxBatch:", legacyError.message);
+  if (error) {
+    console.warn("[archive] claimExtractBatch:", error.message);
     return [];
   }
-  const ids = legacy.map((d) => d.id as string);
-  await supabase
-    .from("bm_outbox_events")
-    .update({ status: "processing", updated_at: now })
-    .in("id", ids);
-  return legacy as Array<{
-    id: string;
-    event_type: string;
-    payload: Record<string, unknown>;
-    attempts: number;
-  }>;
+  return ((data as Array<{ id: string; payload: Record<string, unknown> | null; attempts: number | null }> | null) ?? []).map(
+    (row) => ({ id: row.id, payload: row.payload ?? {}, attempts: row.attempts ?? 0 }),
+  );
 }
 
+/**
+ * Finish a claimed event. Only a row still in 'processing' moves: a late
+ * worker whose lease was taken over cannot undo the new owner's result.
+ */
 export async function completeOutbox(
   id: string,
   ok: boolean,
@@ -300,7 +271,8 @@ export async function completeOutbox(
     await supabase
       .from("bm_outbox_events")
       .update({ status: "done", updated_at: new Date().toISOString() })
-      .eq("id", id);
+      .eq("id", id)
+      .eq("status", "processing");
     return;
   }
   const { data } = await supabase
@@ -320,7 +292,8 @@ export async function completeOutbox(
       available_at: new Date(Date.now() + backoffMin * 60_000).toISOString(),
       updated_at: new Date().toISOString(),
     })
-    .eq("id", id);
+    .eq("id", id)
+    .eq("status", "processing");
 }
 
 /**

@@ -1,13 +1,16 @@
 ---
 name: archive-outbox
-description: Model-check (TLA+/TLC) the Beleidsmonitor archive extract outbox — claim, extract, completeOutbox, persist — for silent loss of extracted text. Use before and after any change to src/lib/archive/jobs/extract-text.ts, completeOutbox/claimOutboxBatch/enqueueOutbox in src/lib/archive/persist.ts, persistDocumentsToSupabase in src/lib/supabase/sync-documents.ts, or the outbox SQL (bm_outbox_events, bm_claim_outbox_batch).
+description: Model-check (TLA+/TLC) the Beleidsmonitor archive extract outbox — enqueue, leased claim, extract, store, completeOutbox — for lost or stranded extraction work. Use before and after any change to src/lib/archive/jobs/extract-text.ts, the outbox functions in src/lib/archive/persist.ts (enqueueExtractText, claimExtractBatch, completeOutbox), persistDocumentsToSupabase in src/lib/supabase/sync-documents.ts, or the outbox SQL (bm_outbox_events, bm_enqueue_outbox, bm_claim_outbox_batch in supabase/migrations/009_outbox_integrity.sql).
 ---
 
-# Archive outbox: no silent loss
+# Archive outbox: no lost or stranded extraction work
 
-**Property (NoSilentLoss).** Whenever no extract worker is mid-batch, every outbox event marked `done` either had nothing to extract or has its text stored in `bm_documents`, and no event is left in `processing`.
+**Properties.**
+- `DoneImpliesStored` (every state): an extract event is `done` only if its text is stored in `bm_documents` or there was nothing to extract.
+- `OthersNeverClaimed` (every state): outbox rows of another `event_type` are never `processing`.
+- `AllSettle` (liveness): every extract event eventually ends `done` or `dead`; nothing stays `pending` or `processing` forever, also after a worker dies mid-batch.
 
-**Harm when broken.** The outbox looks drained while documents have no full text, and nothing ever retries them. The archive reports coverage it does not have.
+**Harm when broken.** The outbox looks drained while documents have no full text, or rows sit in `processing` forever. Either way the archive reports coverage it does not have and nothing retries the work.
 
 ## Run
 
@@ -17,36 +20,40 @@ From the repo root (needs Java 11+ on PATH; the script downloads `tla2tools.jar`
 node .claude/skills/archive-outbox/run.mjs
 ```
 
-It runs TLC on four scenarios in `model/` (each well under a minute), compares each result with the expected result, and reports whether the covered code changed since the sync commit. Exit 0 means every scenario matched its expectation. On every violation it writes the full trace to `model/<scenario>.out.txt`. Read every result, pass or violation, with the pstack `/statechart` skill: it turns a violation into its shortest path in plain words and draws the state chart of a passing run.
+It runs TLC on five scenarios in `model/` (each a few seconds), compares each result with the expected result, and reports whether the covered code changed since the sync commit. Exit 0 means every scenario matched its expectation. On a violation it writes the full trace to `model/<scenario>.out.txt`. Read every result, pass or violation, with the pstack `/statechart` skill: it turns a violation into its shortest path in plain words and draws the state chart of a passing run.
 
-| Scenario | What may happen | Expected now |
-|---|---|---|
-| `Baseline` | persist always succeeds, no crashes, only `extract_text` rows | pass |
-| `PersistFails` | `persistDocumentsToSupabase` returns `ok:false` for some chunk | violation (F1) |
-| `OtherEventTypes` | a non-extract row (e.g. `reconcile`) is pending | violation (F2) |
-| `WorkerCrash` | the worker process dies mid-batch | violation (F3) |
+| Scenario | What may happen | Checks | Expected |
+|---|---|---|---|
+| `Baseline` | store always succeeds, no crashes, only `extract_text` rows | all three | pass |
+| `PersistFails` | `persistDocumentsToSupabase` fails or partly fails | all three | pass |
+| `OtherEventTypes` | a non-extract row (e.g. `reconcile`) is in the outbox | all three | pass |
+| `WorkerCrash` | a worker dies mid-batch once; the next run starts fresh | all three | pass |
+| `SlowWorkerLease` | a live worker's lease expires and another worker takes the row | safety only | pass |
 
-Scope: 2 concurrent workers, 3 extract events (+1 other event in `OtherEventTypes`), `MaxAttempts = 2` (code: 5; the bound only shortens retry chains). Backoff timing (`available_at`) is abstracted away: a retried row is simply pending again. Not modeled: what the extraction fetches, the content of the text, enqueueing (`enqueueOutbox` has no dedupe, so duplicates exist, but duplicates do not cause loss), and the search index. A pass covers this model at these bounds, nothing more.
+The SQL side (dedupe, per-type claim, lease reclaim, migration cleanup) is checked against real Postgres by `npx tsx scripts/test-outbox-integrity.mts`. Run it together with this check.
 
-## Known findings (current code, sync commit below)
+Scope: 2 concurrent workers, 2 extract events (+1 other event in `OtherEventTypes`), `MaxAttempts = 2` (code: 5; the bound only shortens retry chains), at most one crash. Backoff timing (`available_at`) and lease duration are abstracted: a retried row is pending again, and a lease expires when no live worker holds the row (or at any time in `SlowWorkerLease`). Not modeled: what extraction fetches, the content of the text, enqueue (deduplicated in SQL, see the SQL test), and the search index. `AllSettle` assumes workers keep running (weak fairness). A pass covers this model at these bounds.
 
-- **F1 — done before stored.** `extract-text.ts:143` calls `completeOutbox(event.id, true)` as soon as text is extracted; `persistDocumentsToSupabase(enrichedBatch)` runs later (line 169) and its `ok:false` result is ignored. Trace: worker claims e1 → extracts text, e1 = `done` → persist fails (statement timeout) → e1 stays `done` without text, never retried.
-- **F2 — other event types stranded.** `bm_claim_outbox_batch` claims pending rows of every type, but `processExtractOutbox` keeps only `extract_text` (line 122) and never touches the rest. Trace: worker claims r1 (`reconcile`, e.g. from `enqueueBackfillRun`) → r1 = `processing` → dropped from the loop → stays `processing` forever. `processExtractOutbox` is the only caller of the claim.
-- **F3 — no recovery after a crash.** Claimed rows become `processing`; only `pending` rows are ever claimed again and no code resets stale `processing` rows. Trace: worker claims e2 → process dies (Vercel `maxDuration`, kill, deploy) → e2 stays `processing` forever.
+## What each scenario guards (proved by breaking the code)
 
-These are findings, not modeling errors: each trace maps to the line references above. Do not weaken `NoSilentLoss` or remove a scenario to make one pass. When a fix lands, its scenario should start passing; then flip its entry in `EXPECTED` in `run.mjs` and in the table, and delete the finding here.
+Each was shown to fail on a scratch change at the fix commit, mirrored in the model:
+- `PersistFails` → `DoneImpliesStored` fails if `completeOutbox(event.id, true)` runs right after extraction instead of in `storeExtractedTexts` after the store succeeded.
+- `OtherEventTypes` → `OthersNeverClaimed` fails if `bm_claim_outbox_batch` drops its `event_type = claim_event_type` filter (the SQL test fails too).
+- `WorkerCrash` → `AllSettle` fails if the claim only takes `pending` rows, with no lease reclaim of stale `processing` rows (the SQL test fails too).
+
+Not guarded by a property: the `status = 'processing'` guard in `completeOutbox`. Without it a late worker can move a `done` row back to `pending`, which causes rework but no loss.
 
 ## When a change touches covered code
 
-1. Run `run.mjs`. If it reports drift ("Gedekte code is veranderd"), read the diff of the covered files since the sync commit.
-2. Map each changed step to the action in `model/ExtractOutbox.tla` whose comment cites it (claim → `Claim`, the `event_type` filter → `DropOther`, success → `ExtractOk`, permanent skip → `ExtractSkip`, `completeOutbox(id, false)` → `ExtractFail`, `persistDocumentsToSupabase` → `Persist`). Update the action so it does what the code now does, one database statement or in-process step per action. Keep names from the code.
-3. Run again. A new violation in `Baseline`, or a known finding's scenario changing outcome, is either a real behavior change or a modeling error. Decide by replaying the trace against the code line by line: if every step is something the code can do, it is a bug in the code; report it with the trace in the code's words. If a step is impossible in the code, fix the model.
-4. Only after you confirmed that the model describes the code at the new commit, set `SYNC_COMMIT` in `run.mjs` and the commit below to that commit, and update the line references in the comments and findings.
+1. Run `run.mjs` and `scripts/test-outbox-integrity.mts`. If `run.mjs` reports drift ("Gedekte code is veranderd"), read the diff of the covered files since the sync commit.
+2. Map each changed step to the action in `model/ExtractOutbox.tla` whose comment cites it (claim → `Claim`/`LeaseExpired`, extraction success → `ExtractOk`, permanent skip → `ExtractSkip`, `completeOutbox(id, false)` → `ExtractFail`/`Failed`, `storeExtractedTexts` → `Persist`, process death → `Crash`). Update the action so it does what the code now does, one database statement or in-process step per action. Keep names from the code.
+3. Run again. A violation is either a real behavior change or a modeling error. Decide by replaying the trace against the code line by line: if every step is something the code can do, it is a bug in the code; report it with the trace in the code's words and do not weaken a property or drop a scenario to make it pass. If a step is impossible in the code, fix the model.
+4. Only after you confirmed that the model describes the code at the new commit, set `SYNC_COMMIT` in `run.mjs` and the commit below to that commit.
 
 ## Coverage record
 
-- Sync commit: `c9d8439cf59d6e2817a63902ec77e095d1695ff8`
-- `src/lib/archive/jobs/extract-text.ts`: `processExtractOutbox` (claim, filter, per-event outcome, persist call).
-- `src/lib/archive/persist.ts`: `claimOutboxBatch` (RPC path; the non-RPC fallback is single-worker only and not modeled), `completeOutbox`.
-- `src/lib/supabase/sync-documents.ts`: `persistDocumentsToSupabase` (only its success/failure result; chunking modeled as "any subset stored").
-- `supabase/migrations/006_outbox_claim_and_fts_body.sql`: `bm_claim_outbox_batch` (atomic claim, `FOR UPDATE SKIP LOCKED`).
+- Sync commit: see `SYNC_COMMIT` in `run.mjs` (kept identical).
+- `src/lib/archive/jobs/extract-text.ts`: `processExtractOutbox`, `storeExtractedTexts`.
+- `src/lib/archive/persist.ts`: `claimExtractBatch`, `completeOutbox`, `OUTBOX_LEASE_SECONDS`.
+- `src/lib/supabase/sync-documents.ts`: `persistDocumentsToSupabase` (only its ok/failed result; rows may be stored even when it reports failure).
+- `supabase/migrations/009_outbox_integrity.sql`: `bm_claim_outbox_batch` (atomic leased claim per event type, `FOR UPDATE SKIP LOCKED`).

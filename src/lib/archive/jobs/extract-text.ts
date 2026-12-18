@@ -1,5 +1,5 @@
 import {
-  claimOutboxBatch,
+  claimExtractBatch,
   completeOutbox,
   createSyncRun,
   updateSyncRun,
@@ -118,14 +118,13 @@ export async function processExtractOutbox(options?: {
     return { processed: 0, extracted: 0, failed: 0, skipped: 0 };
   }
 
-  const batch = await claimOutboxBatch(options?.limit ?? 50);
-  const extractEvents = batch.filter((e) => e.event_type === "extract_text");
-  let extracted = 0;
+  const extractEvents = await claimExtractBatch(options?.limit ?? 50);
   let failed = 0;
   let skipped = 0;
 
   const resolve = options?.resolveDocument ?? defaultResolveDocument;
-  const enrichedBatch: Document[] = [];
+  const extractedDocs: Array<{ eventId: string; doc: Document }> = [];
+  const skipFlagDocs: Document[] = [];
 
   for (const event of extractEvents) {
     try {
@@ -138,16 +137,14 @@ export async function processExtractOutbox(options?: {
       const before = doc;
       const enriched = await enrichDocumentForArchive(doc);
       if (extractSucceeded(enriched, before)) {
-        extracted += 1;
-        enrichedBatch.push(enriched);
-        await completeOutbox(event.id, true);
+        extractedDocs.push({ eventId: event.id, doc: enriched });
       } else if (
         isPermanentExtractSkip(enriched.metadata, hasNoExtractableAsset(before))
       ) {
         // Nothing to fetch / permanent failure — mark done so we don't spin forever.
         // Persist failure flags so UI/health can see resourceExtracted=false.
         if (enriched.metadata !== before.metadata) {
-          enrichedBatch.push(enriched);
+          skipFlagDocs.push(enriched);
         }
         skipped += 1;
         await completeOutbox(event.id, true);
@@ -165,11 +162,45 @@ export async function processExtractOutbox(options?: {
     }
   }
 
-  if (enrichedBatch.length > 0 && createServiceClient()) {
-    await persistDocumentsToSupabase(enrichedBatch);
+  if (skipFlagDocs.length > 0) {
+    await persistDocumentsToSupabase(skipFlagDocs);
   }
+  const storeFailures = await storeExtractedTexts(extractedDocs);
 
-  return { processed: extractEvents.length, extracted, failed, skipped };
+  return {
+    processed: extractEvents.length,
+    extracted: extractedDocs.length - storeFailures,
+    failed: failed + storeFailures,
+    skipped,
+  };
+}
+
+/**
+ * Store extracted texts, then mark their events done. An event is only done
+ * once its text is in bm_documents; a failed store puts it back to pending.
+ * When the batch upsert fails, store one by one so a single document that
+ * cannot be stored does not fail the others. Returns the number not stored.
+ */
+async function storeExtractedTexts(
+  items: Array<{ eventId: string; doc: Document }>,
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const batch = await persistDocumentsToSupabase(items.map((item) => item.doc));
+  if (batch.ok) {
+    for (const item of items) await completeOutbox(item.eventId, true);
+    return 0;
+  }
+  let notStored = 0;
+  for (const item of items) {
+    const single = await persistDocumentsToSupabase([item.doc]);
+    if (single.ok) {
+      await completeOutbox(item.eventId, true);
+    } else {
+      notStored += 1;
+      await completeOutbox(item.eventId, false, `opslaan mislukt: ${single.error ?? "onbekend"}`);
+    }
+  }
+  return notStored;
 }
 
 /**

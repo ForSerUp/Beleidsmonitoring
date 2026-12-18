@@ -1,6 +1,5 @@
 import {
   createSyncRun,
-  enqueueOutbox,
   getCheckpoint,
   persistRawRecords,
   updateSyncRun,
@@ -258,41 +257,4 @@ export async function runBackfillBatch(
       documents: allDocs,
     };
   }
-}
-
-/** Enqueue a backfill run without executing pages (for cron). */
-export async function enqueueBackfillRun(input: BackfillJobInput): Promise<{
-  ok: boolean;
-  runId: string | null;
-  message?: string;
-}> {
-  if (!isSourceBackfillEnabled(input.sourceId)) {
-    return {
-      ok: false,
-      runId: null,
-      message: `Backfill niet goedgekeurd/enabled voor ${input.sourceId}`,
-    };
-  }
-  const run = await createSyncRun({
-    sourceId: input.sourceId,
-    runType: "backfill",
-    streamKey: input.streamKey ?? "backfill",
-    dateFrom: input.dateFrom ?? null,
-    dateTo: input.dateTo ?? null,
-    pageBudget: input.pageBudget ?? getWorkerPageBudget(input.sourceId),
-    dryRun: input.dryRun,
-  });
-  if (!run) {
-    return {
-      ok: false,
-      runId: null,
-      message: "Kon sync run niet aanmaken (ARCHIVE_PIPELINE_ENABLED + service role?)",
-    };
-  }
-  await enqueueOutbox("reconcile", {
-    action: "process_backfill_run",
-    runId: run.id,
-    sourceId: input.sourceId,
-  });
-  return { ok: true, runId: run.id };
 }

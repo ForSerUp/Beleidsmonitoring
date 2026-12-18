@@ -30,7 +30,7 @@ import { upsertDocuments } from "@/lib/data/store";
 import { persistDocumentsToSupabase } from "@/lib/supabase/sync-documents";
 import { canPersistToSupabase } from "@/lib/archive/persist-policy";
 import {
-  enqueueOutboxBatch,
+  enqueueExtractText,
   persistDocumentVersionWithIdentifiers,
   updateSyncRun,
 } from "@/lib/archive/persist";
@@ -207,17 +207,15 @@ export async function executeArchiveBackfill(
     // Enqueue extract AFTER document persist so OEP/BWB resolve via bm_documents
     // does not race (tweede_kamer resolves via OData and is less sensitive).
     if (!input.dryRun && isArchivePipelineEnabled()) {
-      const extractEvents = result.documents
-        .filter((doc) => documentNeedsTextExtract(doc))
-        .map((doc) => ({
-          eventType: "extract_text" as const,
-          payload: {
+      const queuedIds = await enqueueExtractText(
+        result.documents
+          .filter((doc) => documentNeedsTextExtract(doc))
+          .map((doc) => ({
             documentId: doc.id,
             externalId: doc.externalId,
             sourceId: doc.source,
-          },
-        }));
-      const queuedIds = await enqueueOutboxBatch(extractEvents);
+          })),
+      );
       const assetsQueued = queuedIds.length;
       counters.assetsQueued = (counters.assetsQueued ?? 0) + assetsQueued;
       if (result.runId && assetsQueued > 0) {

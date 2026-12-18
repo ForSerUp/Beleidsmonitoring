@@ -2,7 +2,7 @@ import { getAdapter } from "@/lib/sources/adapters";
 import { documentNeedsTextExtract } from "@/lib/archive/jobs/backfill";
 import { isArchivePipelineEnabled } from "@/lib/archive/config";
 import {
-  enqueueOutbox,
+  enqueueExtractText,
   createSyncRun,
   updateSyncRun,
 } from "@/lib/archive/persist";
@@ -223,14 +223,15 @@ export async function rehydrateSourceFromRaw(input: {
     }
     persisted = result.persisted;
 
-    for (const doc of documents) {
-      if (!documentNeedsTextExtract(doc)) continue;
-      await enqueueOutbox("extract_text", {
-        documentId: doc.id,
-        externalId: doc.externalId,
-        sourceId: doc.source,
-      });
-    }
+    await enqueueExtractText(
+      documents
+        .filter((doc) => documentNeedsTextExtract(doc))
+        .map((doc) => ({
+          documentId: doc.id,
+          externalId: doc.externalId,
+          sourceId: doc.source,
+        })),
+    );
   }
 
   if (run) {
