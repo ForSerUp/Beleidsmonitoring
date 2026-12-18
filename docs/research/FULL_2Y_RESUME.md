@@ -1,4 +1,62 @@
-﻿# Full 2y backfill — IN PROGRESS (single OEP track)
+﻿---
+
+## OEP PURGE — PAUSED (hervat maandag)
+
+**Paused:** 2026-08-07 ~16:35 CEST (`2026-08-07T14:35:04Z`)  
+**Scope:** alleen `officiele_bekendmakingen` — **geen BWB**, **geen OEP backfill** hervatten tot purge klaar is.  
+**Processen:** alle `purge-oep-*` gestopt voor het weekend (niets laten doorlopen).
+
+### Actief toen gepauzeerd
+
+| Item | Waarde |
+|------|--------|
+| Script | `scripts/purge-oep-raw-shards.mts --shards=4 --batch=100` |
+| Logfile | `polpo-oep-purge-shards.log` |
+| Laatste logregel | `shard3: total=18000 last=100 batch=100 ms=37610` |
+| Log mtime | 2026-08-07 16:29:30 CEST |
+
+Eerdere stappen (historisch vandaag): `purge-oep-source` / `purge-oep-finish` (REST timeouts) → `purge-oep-rpc-loop` (docs klaar; raw deels) → shards voor resterende raw.
+
+### Snapshot counts (live REST, pause)
+
+| Tabel | Count | Notes |
+|-------|------:|-------|
+| `bm_documents` (source=OEP) | **0** | klaar |
+| `bm_document_versions` | **0** | klaar |
+| `bm_raw_records` | **336952** | nog te purgen (shards) |
+| `bm_sync_runs` | **2095** | na raw=0 nog purgen |
+| `bm_sync_checkpoints` | **0** | klaar |
+| Sanity TK docs | 114018 | niet aanraken |
+| Sanity BWB docs | 5648 | niet aanraken |
+
+Snapshot JSON: `polpo-oep-purge-pause-snapshot.json`
+
+### Wat al weg is
+
+- OEP **documents** (~459k via rpc-loop; nu 0)
+- OEP **versions** / provenance / raw_assets: 0
+- OEP **checkpoints**: 0
+- Raw: van ~462k → **336952** remaining (~125k raw al weg; shards-run logde ~81.5k deleted in deze sessie: shard0≈27500 + shard1/2/3≈18000 elk)
+
+### Wat nog resteert
+
+1. **`bm_raw_records` ≈ 336952** — hervat met shards
+2. **`bm_sync_runs` = 2095** — pas na raw=0 (rpc-loop skipped docs automatisch)
+
+### Resume maandag (exact)
+
+```powershell
+# 1) Raw verder (zelfde shards-commando; append aan bestaande log)
+npx tsx scripts/purge-oep-raw-shards.mts --shards=4 --batch=100 2>&1 | Tee-Object -FilePath polpo-oep-purge-shards.log -Append
+
+# 2) Als raw=0: sync_runs (+ eventuele raw-rest) afronden
+npx tsx scripts/purge-oep-rpc-loop.mts 2>&1 | Tee-Object -FilePath polpo-oep-purge-rpc.log -Append
+```
+
+**Niet doen maandag bij hervatten purge:** OEP backfill (`run-2year-backfill`), BWB, parallel year tracks, checkpoint DELETE op andere sources.
+
+
+# Full 2y backfill — IN PROGRESS (single OEP track)
 
 **Status:** **IN PROGRESS** — 2026-08-07
 
@@ -119,3 +177,4 @@ Migraties redo — checkpoint DELETE — Fase D/F — **parallel year tracks / m
 - Stopped parallel month drains: --month=2025-01 (npx ~5720) and --month=2024-08 (npx ~1536); also cleared a respawned 2025-01 tree.
 - Started single writer → log polpo-full-2y-oep-single.log.
 - First single-window attempt exited exit=2 on 2024-08 batch 1 (persistRawRecords statement timeout) — likely residual DB pressure after parallel writers. Restarted once after cool-down.
+
