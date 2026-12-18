@@ -7,13 +7,14 @@
 import { officieleBekendmakingenAdapter } from "@/lib/sources/officiele-bekendmakingen";
 import { bwbAdapter } from "@/lib/sources/bwb";
 
+const EMPTY = "<searchRetrieveResponse><numberOfRecords>0</numberOfRecords><records/></searchRetrieveResponse>";
+const DIAGNOSTIC =
+  "<searchRetrieveResponse><numberOfRecords>0</numberOfRecords><diagnostics><diagnostic><uri>info:srw/diagnostic/1/16</uri><message>Unsupported index</message></diagnostic></diagnostics></searchRetrieveResponse>";
+let responseBody = EMPTY;
 const requested: string[] = [];
 globalThis.fetch = (async (input: string | URL | Request) => {
   requested.push(String(input instanceof Request ? input.url : input));
-  return new Response(
-    "<searchRetrieveResponse><numberOfRecords>0</numberOfRecords><records/></searchRetrieveResponse>",
-    { status: 200, headers: { "content-type": "text/xml" } },
-  );
+  return new Response(responseBody, { status: 200, headers: { "content-type": "text/xml" } });
 }) as typeof fetch;
 
 let failures = 0;
@@ -44,6 +45,22 @@ check("BWB: bovengrens van het venster", bwb.includes("dcterms.modified<=2024-08
 
 await bwbAdapter.fetchDocuments({ page: 1, dateFrom: "2024-08-01" });
 check("BWB incrementeel (geen dateTo): geen bovengrens", !lastQuery().includes("<="), lastQuery());
+
+process.env.OEP_PUBLICATIENAMEN = " , ";
+await officieleBekendmakingenAdapter.fetchDocuments(window);
+check("OEP: lege OEP_PUBLICATIENAMEN valt terug op de standaardlijst", lastQuery().includes('w.publicatienaam=="Staatsblad"'), lastQuery());
+delete process.env.OEP_PUBLICATIENAMEN;
+
+responseBody = DIAGNOSTIC;
+for (const [name, adapter] of [["OEP", officieleBekendmakingenAdapter], ["BWB", bwbAdapter]] as const) {
+  let threw = false;
+  try {
+    await adapter.fetchDocuments(window);
+  } catch {
+    threw = true;
+  }
+  check(`${name}: afgewezen query (SRU diagnostics) geeft een fout, geen stille 0`, threw);
+}
 
 console.log(failures === 0 ? "\nALLE CHECKS GESLAAGD" : `\n${failures} CHECK(S) GEFAALD`);
 process.exit(failures === 0 ? 0 : 1);

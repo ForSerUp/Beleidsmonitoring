@@ -201,15 +201,16 @@ export type ExtractTextPayload = {
 
 /**
  * Queue text extraction for documents. Goes through `bm_enqueue_outbox`
- * (migration 009), which skips a document that already has an open
- * (pending/processing) event, so re-running a window queues nothing twice.
- * Returns the ids of newly queued events.
+ * (migration 009), which skips a document that already has a pending event.
+ * Returns the ids of newly queued events, or the error that stopped queueing:
+ * callers must treat an error as a failed run, because their checkpoint has
+ * already moved past these documents.
  */
 export async function enqueueExtractText(
   payloads: ExtractTextPayload[],
-): Promise<string[]> {
+): Promise<{ ids: string[]; error: string | null }> {
   const supabase = clientOrNull();
-  if (!supabase || payloads.length === 0) return [];
+  if (!supabase || payloads.length === 0) return { ids: [], error: null };
 
   const OUTBOX_INSERT_CHUNK = 100;
   const ids: string[] = [];
@@ -220,25 +221,24 @@ export async function enqueueExtractText(
       dedupe_key: `extract_text:${payload.sourceId}:${payload.externalId}`,
     }));
     const { data, error } = await supabase.rpc("bm_enqueue_outbox", { events });
-    if (error) {
-      console.warn("[archive] enqueueExtractText:", error.message);
-      break;
-    }
+    if (error) return { ids, error: `extractie niet in de wachtrij gezet: ${error.message}` };
     ids.push(...((data as string[] | null) ?? []));
   }
-  return ids;
+  return { ids, error: null };
 }
 
 /**
  * A claim is a lease: a row left in 'processing' longer than this is claimable
  * again (its worker died). Must exceed the longest processExtractOutbox call;
- * Vercel routes stop at 300 s, the local worker handles one batch per call.
+ * its time budget keeps a call under Vercel's 300 s limit.
  */
 export const OUTBOX_LEASE_SECONDS = 30 * 60;
+/** Attempts per row, counted when work on it starts; then 'dead'. */
+export const OUTBOX_MAX_ATTEMPTS = 5;
 
 export async function claimExtractBatch(
   limit = 25,
-): Promise<Array<{ id: string; payload: Record<string, unknown>; attempts: number }>> {
+): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
   const supabase = clientOrNull();
   if (!supabase) return [];
 
@@ -246,20 +246,33 @@ export async function claimExtractBatch(
     claim_limit: limit,
     claim_event_type: "extract_text",
     lease_seconds: OUTBOX_LEASE_SECONDS,
+    max_attempts: OUTBOX_MAX_ATTEMPTS,
   });
   if (error) {
     console.warn("[archive] claimExtractBatch:", error.message);
     return [];
   }
-  return ((data as Array<{ id: string; payload: Record<string, unknown> | null; attempts: number | null }> | null) ?? []).map(
-    (row) => ({ id: row.id, payload: row.payload ?? {}, attempts: row.attempts ?? 0 }),
+  return ((data as Array<{ id: string; payload: Record<string, unknown> | null }> | null) ?? []).map(
+    (row) => ({ id: row.id, payload: row.payload ?? {} }),
   );
 }
 
 /**
- * Finish a claimed event. Only a row still in 'processing' moves: a late
- * worker whose lease was taken over cannot undo the new owner's result.
+ * Count an attempt before working on a claimed row. False when the row is no
+ * longer this worker's (lease taken over or already finished): skip it.
  */
+export async function startOutboxAttempt(id: string): Promise<boolean> {
+  const supabase = clientOrNull();
+  if (!supabase) return false;
+  const { data, error } = await supabase.rpc("bm_start_outbox_attempt", { event_id: id });
+  if (error) {
+    console.warn("[archive] startOutboxAttempt:", error.message);
+    return false;
+  }
+  return typeof data === "number";
+}
+
+/** Finish a claimed row: done, or pending/dead with the error (SQL decides). */
 export async function completeOutbox(
   id: string,
   ok: boolean,
@@ -267,33 +280,21 @@ export async function completeOutbox(
 ): Promise<void> {
   const supabase = clientOrNull();
   if (!supabase) return;
-  if (ok) {
-    await supabase
-      .from("bm_outbox_events")
-      .update({ status: "done", updated_at: new Date().toISOString() })
-      .eq("id", id)
-      .eq("status", "processing");
-    return;
-  }
-  const { data } = await supabase
-    .from("bm_outbox_events")
-    .select("attempts")
-    .eq("id", id)
-    .maybeSingle();
-  const attempts = ((data as { attempts?: number } | null)?.attempts ?? 0) + 1;
-  const dead = attempts >= 5;
-  const backoffMin = Math.min(60, 2 ** attempts);
-  await supabase
-    .from("bm_outbox_events")
-    .update({
-      status: dead ? "dead" : "pending",
-      attempts,
-      last_error: errorMessage ?? "unknown",
-      available_at: new Date(Date.now() + backoffMin * 60_000).toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", id)
-    .eq("status", "processing");
+  const { error } = await supabase.rpc("bm_complete_outbox", {
+    event_id: id,
+    ok,
+    error_message: errorMessage ?? null,
+    max_attempts: OUTBOX_MAX_ATTEMPTS,
+  });
+  if (error) console.warn("[archive] completeOutbox:", error.message);
+}
+
+/** Hand back claimed rows that were not started, without using an attempt. */
+export async function releaseOutbox(ids: string[]): Promise<void> {
+  const supabase = clientOrNull();
+  if (!supabase || ids.length === 0) return;
+  const { error } = await supabase.rpc("bm_release_outbox", { event_ids: ids });
+  if (error) console.warn("[archive] releaseOutbox:", error.message);
 }
 
 /**

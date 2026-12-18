@@ -223,7 +223,7 @@ export async function rehydrateSourceFromRaw(input: {
     }
     persisted = result.persisted;
 
-    await enqueueExtractText(
+    const queued = await enqueueExtractText(
       documents
         .filter((doc) => documentNeedsTextExtract(doc))
         .map((doc) => ({
@@ -232,6 +232,23 @@ export async function rehydrateSourceFromRaw(input: {
           sourceId: doc.source,
         })),
     );
+    if (queued.error) {
+      if (run) {
+        await updateSyncRun(run.id, {
+          status: "failed",
+          errorMessage: queued.error,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+      return {
+        ok: false,
+        scanned: rows.length,
+        persisted,
+        skipped,
+        hasMore: rows.length >= batchSize,
+        message: queued.error,
+      };
+    }
   }
 
   if (run) {

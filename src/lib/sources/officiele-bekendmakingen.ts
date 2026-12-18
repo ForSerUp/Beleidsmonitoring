@@ -64,10 +64,16 @@ function extractRecords(xml: string): {
     searchRetrieveResponse?: {
       numberOfRecords?: number | string;
       records?: { record?: unknown };
+      diagnostics?: unknown;
     };
   };
 
   const response = parsed.searchRetrieveResponse;
+  if (response?.diagnostics) {
+    // A rejected query also reports 0 records; without this check every
+    // window would silently "complete" empty.
+    throw new Error(`SRU diagnostics: ${JSON.stringify(response.diagnostics).slice(0, 300)}`);
+  }
   const total = Number(response?.numberOfRecords ?? 0);
   const records = asArray(response?.records?.record);
 

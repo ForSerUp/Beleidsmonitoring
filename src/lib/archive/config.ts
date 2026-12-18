@@ -23,9 +23,12 @@ export const NL_BACKFILL_SOURCE_ORDER = [
  * comma-separated OEP_PUBLICATIENAMEN.
  */
 export function getOepPublicatienamen(): string[] {
-  const raw = process.env.OEP_PUBLICATIENAMEN;
-  return raw
-    ? raw.split(",").map((name) => name.trim()).filter(Boolean)
+  const configured = (process.env.OEP_PUBLICATIENAMEN ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  return configured.length > 0
+    ? configured
     : ["Staatsblad", "Staatscourant", "Tractatenblad"];
 }
 

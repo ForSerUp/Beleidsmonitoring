@@ -1,6 +1,8 @@
 import {
   claimExtractBatch,
   completeOutbox,
+  releaseOutbox,
+  startOutboxAttempt,
   createSyncRun,
   updateSyncRun,
 } from "@/lib/archive/persist";
@@ -107,26 +109,43 @@ function extractFailureReason(doc: Document): string {
 }
 
 /**
+ * Stop starting new documents after this long, so a call ends well inside
+ * Vercel's 300 s maxDuration and the cron steps after it still run.
+ */
+const EXTRACT_TIME_BUDGET_MS = 240_000;
+
+/**
  * Archive extract path: no interactive 25-cap.
- * Processes outbox extract_text events or an explicit document list.
+ * Processes claimed outbox extract_text events one document at a time: count
+ * an attempt, extract, store the text, then mark the event done. An event is
+ * only done once its text is in bm_documents (or there was nothing to
+ * extract). Events not started within the time budget are handed back.
  */
 export async function processExtractOutbox(options?: {
   limit?: number;
+  timeBudgetMs?: number;
   resolveDocument?: (payload: Record<string, unknown>) => Promise<Document | null>;
 }): Promise<{ processed: number; extracted: number; failed: number; skipped: number }> {
   if (!isArchivePipelineEnabled()) {
     return { processed: 0, extracted: 0, failed: 0, skipped: 0 };
   }
 
+  const deadline = Date.now() + (options?.timeBudgetMs ?? EXTRACT_TIME_BUDGET_MS);
   const extractEvents = await claimExtractBatch(options?.limit ?? 50);
+  let processed = 0;
+  let extracted = 0;
   let failed = 0;
   let skipped = 0;
 
   const resolve = options?.resolveDocument ?? defaultResolveDocument;
-  const extractedDocs: Array<{ eventId: string; doc: Document }> = [];
-  const skipFlagDocs: Document[] = [];
 
-  for (const event of extractEvents) {
+  for (const [index, event] of extractEvents.entries()) {
+    if (processed > 0 && Date.now() > deadline) {
+      await releaseOutbox(extractEvents.slice(index).map((e) => e.id));
+      break;
+    }
+    if (!(await startOutboxAttempt(event.id))) continue;
+    processed += 1;
     try {
       const doc = await resolve(event.payload);
       if (!doc) {
@@ -137,14 +156,21 @@ export async function processExtractOutbox(options?: {
       const before = doc;
       const enriched = await enrichDocumentForArchive(doc);
       if (extractSucceeded(enriched, before)) {
-        extractedDocs.push({ eventId: event.id, doc: enriched });
+        const stored = await persistDocumentsToSupabase([enriched]);
+        if (stored.ok) {
+          extracted += 1;
+          await completeOutbox(event.id, true);
+        } else {
+          failed += 1;
+          await completeOutbox(event.id, false, `opslaan mislukt: ${stored.error ?? "onbekend"}`);
+        }
       } else if (
         isPermanentExtractSkip(enriched.metadata, hasNoExtractableAsset(before))
       ) {
         // Nothing to fetch / permanent failure — mark done so we don't spin forever.
         // Persist failure flags so UI/health can see resourceExtracted=false.
         if (enriched.metadata !== before.metadata) {
-          skipFlagDocs.push(enriched);
+          await persistDocumentsToSupabase([enriched]);
         }
         skipped += 1;
         await completeOutbox(event.id, true);
@@ -162,45 +188,7 @@ export async function processExtractOutbox(options?: {
     }
   }
 
-  if (skipFlagDocs.length > 0) {
-    await persistDocumentsToSupabase(skipFlagDocs);
-  }
-  const storeFailures = await storeExtractedTexts(extractedDocs);
-
-  return {
-    processed: extractEvents.length,
-    extracted: extractedDocs.length - storeFailures,
-    failed: failed + storeFailures,
-    skipped,
-  };
-}
-
-/**
- * Store extracted texts, then mark their events done. An event is only done
- * once its text is in bm_documents; a failed store puts it back to pending.
- * When the batch upsert fails, store one by one so a single document that
- * cannot be stored does not fail the others. Returns the number not stored.
- */
-async function storeExtractedTexts(
-  items: Array<{ eventId: string; doc: Document }>,
-): Promise<number> {
-  if (items.length === 0) return 0;
-  const batch = await persistDocumentsToSupabase(items.map((item) => item.doc));
-  if (batch.ok) {
-    for (const item of items) await completeOutbox(item.eventId, true);
-    return 0;
-  }
-  let notStored = 0;
-  for (const item of items) {
-    const single = await persistDocumentsToSupabase([item.doc]);
-    if (single.ok) {
-      await completeOutbox(item.eventId, true);
-    } else {
-      notStored += 1;
-      await completeOutbox(item.eventId, false, `opslaan mislukt: ${single.error ?? "onbekend"}`);
-    }
-  }
-  return notStored;
+  return { processed, extracted, failed, skipped };
 }
 
 /**

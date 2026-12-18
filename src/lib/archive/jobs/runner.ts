@@ -207,7 +207,7 @@ export async function executeArchiveBackfill(
     // Enqueue extract AFTER document persist so OEP/BWB resolve via bm_documents
     // does not race (tweede_kamer resolves via OData and is less sensitive).
     if (!input.dryRun && isArchivePipelineEnabled()) {
-      const queuedIds = await enqueueExtractText(
+      const queued = await enqueueExtractText(
         result.documents
           .filter((doc) => documentNeedsTextExtract(doc))
           .map((doc) => ({
@@ -216,7 +216,21 @@ export async function executeArchiveBackfill(
             sourceId: doc.source,
           })),
       );
-      const assetsQueued = queuedIds.length;
+      if (queued.error) {
+        if (result.runId) {
+          await updateSyncRun(result.runId, { status: "failed", errorMessage: queued.error });
+        }
+        return {
+          ok: false,
+          runId: result.runId,
+          counters,
+          hasMore: result.hasMore,
+          nextCursor: result.nextCursor,
+          message: queued.error,
+          imported,
+        };
+      }
+      const assetsQueued = queued.ids.length;
       counters.assetsQueued = (counters.assetsQueued ?? 0) + assetsQueued;
       if (result.runId && assetsQueued > 0) {
         await updateSyncRun(result.runId, { counters });

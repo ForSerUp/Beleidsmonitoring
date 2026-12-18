@@ -88,13 +88,15 @@ export async function runBackfillBatch(
   const mode = input.mode ?? "backfill";
   // Dated windows get their own checkpoint so SyncFeed skiptokens don't
   // collide with OData page cursors (and so canaries can resume cleanly).
-  // `backfill-b2` = date-bounded OEP/BWB queries (upper dateTo). Old
-  // `backfill:from:to` cursors pointed into unbounded result sets and must
-  // not be reused — checkpoints are preserved, not deleted.
+  // The prefix names the query shape; bump it whenever a source's windowed
+  // query changes, because a stored page cursor points into the old result
+  // set. `backfill-b3` = OEP limited to w.publicatienaam and BWB bounded by
+  // dateTo. Older `backfill:` / `backfill-b2:` checkpoints are preserved, not
+  // deleted, and never reused.
   const streamKey =
     input.streamKey ??
     (mode === "backfill" && (input.dateFrom || input.dateTo)
-      ? `backfill-b2:${input.dateFrom ?? ""}:${input.dateTo ?? ""}`
+      ? `backfill-b3:${input.dateFrom ?? ""}:${input.dateTo ?? ""}`
       : mode === "backfill"
         ? "backfill"
         : "default");

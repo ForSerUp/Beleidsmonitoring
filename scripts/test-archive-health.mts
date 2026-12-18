@@ -152,13 +152,14 @@ async function main() {
     });
   }
 
-  const claimOk = await rpcExists("bm_claim_outbox_batch", { claim_limit: 1 });
+  // Empty enqueue: proves migration 009 without claiming or writing anything.
+  const outboxOk = await rpcExists("bm_enqueue_outbox", { events: [] });
   checks.push({
-    name: "rpc:bm_claim_outbox_batch",
-    ok: claimOk,
-    detail: claimOk
-      ? "migration 006 applied"
-      : "MISSING — apply supabase/migrations/006_outbox_claim_and_fts_body.sql",
+    name: "rpc:bm_enqueue_outbox",
+    ok: outboxOk,
+    detail: outboxOk
+      ? "migration 009 applied"
+      : "MISSING — apply supabase/migrations/009_outbox_integrity.sql",
   });
 
   const fts = await rpcSearch("Brandstoftransitie");
