@@ -15,7 +15,7 @@ const jar = join(here, "tools", "tla2tools.jar");
 const JAR_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar";
 
 // Keep in step with SKILL.md "Coverage record".
-const SYNC_COMMIT = "010dcbe90e5163dec238912f506b4d53813a3fed";
+const SYNC_COMMIT = "55ff427c9af0ebedddbcfa609c178600dba43800";
 const COVERED = [
   "src/lib/archive/jobs/extract-text.ts",
   "src/lib/archive/persist.ts",
