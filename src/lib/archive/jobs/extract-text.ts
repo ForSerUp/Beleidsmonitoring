@@ -109,8 +109,9 @@ function extractFailureReason(doc: Document): string {
 }
 
 /**
- * Stop starting new documents after this long, so a call ends well inside
- * Vercel's 300 s maxDuration and the cron steps after it still run.
+ * Default time budget: stop starting new documents after this long, so a call
+ * on its own ends inside Vercel's 300 s maxDuration. Callers that do other
+ * work in the same request pass their own `deadline`.
  */
 const EXTRACT_TIME_BUDGET_MS = 240_000;
 
@@ -123,14 +124,18 @@ const EXTRACT_TIME_BUDGET_MS = 240_000;
  */
 export async function processExtractOutbox(options?: {
   limit?: number;
-  timeBudgetMs?: number;
+  /** Epoch ms after which no new document is started. */
+  deadline?: number;
   resolveDocument?: (payload: Record<string, unknown>) => Promise<Document | null>;
 }): Promise<{ processed: number; extracted: number; failed: number; skipped: number }> {
   if (!isArchivePipelineEnabled()) {
     return { processed: 0, extracted: 0, failed: 0, skipped: 0 };
   }
 
-  const deadline = Date.now() + (options?.timeBudgetMs ?? EXTRACT_TIME_BUDGET_MS);
+  const deadline = options?.deadline ?? Date.now() + EXTRACT_TIME_BUDGET_MS;
+  if (Date.now() >= deadline) {
+    return { processed: 0, extracted: 0, failed: 0, skipped: 0 };
+  }
   const extractEvents = await claimExtractBatch(options?.limit ?? 50);
   let processed = 0;
   let extracted = 0;

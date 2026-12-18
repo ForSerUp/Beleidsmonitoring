@@ -70,9 +70,12 @@ function extractRecords(xml: string): {
 
   const response = parsed.searchRetrieveResponse;
   if (response?.diagnostics) {
+    const detail = JSON.stringify(response.diagnostics);
+    // SRU diagnostic 61: first record position out of range = past the end.
+    if (/info:srw\/diagnostic\/1\/61(?!\d)/.test(detail)) return { total: 0, items: [] };
     // A rejected query also reports 0 records; without this check every
     // window would silently "complete" empty.
-    throw new Error(`SRU diagnostics: ${JSON.stringify(response.diagnostics).slice(0, 300)}`);
+    throw new Error(`SRU diagnostics: ${detail.slice(0, 300)}`);
   }
   const total = Number(response?.numberOfRecords ?? 0);
   const records = asArray(response?.records?.record);

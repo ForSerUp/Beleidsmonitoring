@@ -61,8 +61,8 @@ Init ==
 Held(e) == \E w \in Workers : e \in batch[w] \/ inflight[w] = e
 
 (* A 'processing' row is claimable again once its lease ran out. With a    *)
-(* 30-minute lease and a 240 s time budget that means its worker died,     *)
-(* unless LeaseCanExpireEarly models a live worker slower than the lease.  *)
+(* 30-minute lease and a time budget well below it, that means its worker *)
+(* died, unless LeaseCanExpireEarly models a live worker that is slower.  *)
 LeaseExpired(e) == status[e] = "processing" /\ (LeaseCanExpireEarly \/ ~Held(e))
 
 (* bm_complete_outbox(id, false): attempts were counted at start; back to  *)

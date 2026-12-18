@@ -64,6 +64,13 @@ export type BackfillJobResult = {
   nextCursor: string | null;
   message?: string;
   documents: Document[];
+  /**
+   * Put the checkpoint back where this batch started. The batch saves its
+   * checkpoint per page before the caller stores and queues the documents;
+   * when that later step fails, the caller rewinds so a retry fetches these
+   * pages again instead of skipping them.
+   */
+  rewindCheckpoint?: () => Promise<void>;
 };
 
 type PageFetcher = (args: {
@@ -147,6 +154,19 @@ export async function runBackfillBatch(
   }
 
   const checkpoint = await getCheckpoint(input.sourceId, streamKey);
+  const rewindCheckpoint = async () => {
+    if (input.dryRun) return;
+    await upsertCheckpoint({
+      sourceId: input.sourceId,
+      streamKey,
+      cursorValue: checkpoint?.cursor_value ?? null,
+      watermark: checkpoint?.watermark ?? null,
+      windowFrom: checkpoint?.window_from ?? dateFrom ?? null,
+      windowTo: checkpoint?.window_to ?? input.dateTo ?? null,
+      status: "active",
+      metadata: checkpoint?.metadata ?? {},
+    });
+  };
   let cursor = checkpoint?.cursor_value ?? null;
   // SRU adapters use numeric page cursors
   let pageNum = cursor && /^\d+$/.test(cursor) ? Number(cursor) : 1;
@@ -236,6 +256,7 @@ export async function runBackfillBatch(
       hasMore,
       nextCursor,
       documents: allDocs,
+      rewindCheckpoint,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Backfill mislukt";
@@ -257,6 +278,7 @@ export async function runBackfillBatch(
       nextCursor: cursor,
       message,
       documents: allDocs,
+      rewindCheckpoint,
     };
   }
 }

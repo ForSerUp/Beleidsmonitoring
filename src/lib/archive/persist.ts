@@ -259,7 +259,9 @@ export async function claimExtractBatch(
 
 /**
  * Count an attempt before working on a claimed row. False when the row is no
- * longer this worker's (lease taken over or already finished): skip it.
+ * longer 'processing' (finished or released): skip it. A row whose lease
+ * another worker took over is still 'processing', so both may work on it;
+ * that repeats work but loses none.
  */
 export async function startOutboxAttempt(id: string): Promise<boolean> {
   const supabase = clientOrNull();

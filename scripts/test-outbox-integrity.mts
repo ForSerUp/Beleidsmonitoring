@@ -165,5 +165,16 @@ await db.query("select public.bm_release_outbox($1::uuid[])", [[d1]]);
 const released = await db.query<{ status: string; attempts: number }>("select status, attempts from public.bm_outbox_events where id = $1", [d1]);
 check("niet gestart event teruggegeven: pending, attempts 0", released.rows[0].status === "pending" && released.rows[0].attempts === 0, released.rows[0]);
 
+// Fresh rows are claimed before rows that already used attempts, so a row
+// that keeps killing its worker does not head every batch.
+await db.query("update public.bm_outbox_events set status = 'done' where status in ('pending', 'processing')");
+const docOld = { sourceId: "bwb", externalId: "BWBR0010", documentId: "bwb-BWBR0010" };
+const docFresh = { sourceId: "bwb", externalId: "BWBR0011", documentId: "bwb-BWBR0011" };
+const [oldRow] = await enqueue(docOld);
+await db.query("update public.bm_outbox_events set attempts = 2, created_at = now() - interval '1 day' where id = $1", [oldRow]);
+const [freshRow] = await enqueue(docFresh);
+const first = await claim(1);
+check("claim kiest eerst een verse rij boven een eerder geprobeerde", first.length === 1 && first[0].id === freshRow, first.map((r) => r.id));
+
 console.log(failures === 0 ? "\nALLE CHECKS GESLAAGD" : `\n${failures} CHECK(S) GEFAALD`);
 process.exit(failures === 0 ? 0 : 1);

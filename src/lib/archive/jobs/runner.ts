@@ -154,6 +154,7 @@ export async function executeArchiveBackfill(
     if (canPersistToSupabase()) {
       const persist = await persistDocumentsToSupabase(result.documents);
       if (!persist.ok) {
+        await result.rewindCheckpoint?.();
         return {
           ok: false,
           runId: result.runId,
@@ -217,6 +218,7 @@ export async function executeArchiveBackfill(
           })),
       );
       if (queued.error) {
+        await result.rewindCheckpoint?.();
         if (result.runId) {
           await updateSyncRun(result.runId, { status: "failed", errorMessage: queued.error });
         }
@@ -271,6 +273,9 @@ export async function enqueueDailyArchiveWork(): Promise<{
   }>;
   extract?: { processed: number; extracted: number; failed: number; skipped?: number };
 }> {
+  // The daily-sync route stops at 300 s and still runs the product and EU
+  // sync after this; extraction may start new documents until this deadline.
+  const extractDeadline = Date.now() + 150_000;
   const incremental = [];
   for (const sourceId of NL_INCREMENTAL_SOURCES) {
     const result = await executeArchiveBackfill({
@@ -286,7 +291,10 @@ export async function enqueueDailyArchiveWork(): Promise<{
       message: result.message,
     });
   }
-  const extract = await processExtractOutbox({ limit: getCronExtractLimit() });
+  const extract = await processExtractOutbox({
+    limit: getCronExtractLimit(),
+    deadline: extractDeadline,
+  });
   return { incremental, extract };
 }
 

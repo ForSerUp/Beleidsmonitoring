@@ -107,7 +107,9 @@ begin
         (status = 'pending' and available_at <= now())
         or (status = 'processing' and updated_at < now() - make_interval(secs => lease_seconds))
       )
-    order by created_at asc
+    -- Fresh rows first: a reclaimed row that killed its worker must not
+    -- block the rest of the queue at the head of every batch.
+    order by attempts asc, created_at asc
     for update skip locked
     limit greatest(1, least(claim_limit, 200))
   ) sub;
@@ -128,8 +130,9 @@ end;
 $$;
 
 -- Count an attempt when work on a claimed row starts. Returns the new attempt
--- count, or null when the row is no longer this worker's (lease taken over,
--- already finished).
+-- count, or null when the row is no longer 'processing' (finished, released).
+-- A row another worker reclaimed after the lease is still 'processing': both
+-- may then work on it, which repeats work but loses none.
 create or replace function public.bm_start_outbox_attempt(event_id uuid)
 returns int
 language sql

@@ -152,10 +152,13 @@ async function main() {
     });
   }
 
-  // Empty enqueue: proves migration 009 without claiming or writing anything.
-  const outboxOk = await rpcExists("bm_enqueue_outbox", { events: [] });
+  // Starting an attempt on a non-existent row changes nothing and only exists
+  // in the current 009 (an earlier draft had bm_enqueue_outbox only).
+  const outboxOk = await rpcExists("bm_start_outbox_attempt", {
+    event_id: "00000000-0000-0000-0000-000000000000",
+  });
   checks.push({
-    name: "rpc:bm_enqueue_outbox",
+    name: "rpc:bm_start_outbox_attempt",
     ok: outboxOk,
     detail: outboxOk
       ? "migration 009 applied"

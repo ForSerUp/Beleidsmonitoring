@@ -62,5 +62,17 @@ for (const [name, adapter] of [["OEP", officieleBekendmakingenAdapter], ["BWB", 
   check(`${name}: afgewezen query (SRU diagnostics) geeft een fout, geen stille 0`, threw);
 }
 
+responseBody =
+  "<searchRetrieveResponse><numberOfRecords>0</numberOfRecords><diagnostics><diagnostic><uri>info:srw/diagnostic/1/61</uri><message>First record position out of range</message></diagnostic></diagnostics></searchRetrieveResponse>";
+for (const [name, adapter] of [["OEP", officieleBekendmakingenAdapter], ["BWB", bwbAdapter]] as const) {
+  let docs: unknown[] | null = null;
+  try {
+    docs = await adapter.fetchDocuments({ ...window, page: 2 });
+  } catch {
+    docs = null;
+  }
+  check(`${name}: pagina voorbij het einde (diagnostic 61) is een lege pagina, geen fout`, Array.isArray(docs) && docs.length === 0, docs);
+}
+
 console.log(failures === 0 ? "\nALLE CHECKS GESLAAGD" : `\n${failures} CHECK(S) GEFAALD`);
 process.exit(failures === 0 ? 0 : 1);
