@@ -7,7 +7,7 @@ import {
   toIsoDate,
 } from "@/lib/sources/normalize";
 import { attachNlIdentifiersToDocument } from "@/lib/sources/nl-dedup";
-import { resolveSinceDate } from "@/lib/archive/config";
+import { getOepPublicatienamen, resolveSinceDate } from "@/lib/archive/config";
 
 const SRU_BASE = "https://repository.overheid.nl/sru";
 
@@ -195,7 +195,10 @@ export const officieleBekendmakingenAdapter: DocumentSourceAdapter = {
       const dateClause = until
         ? `dt.modified>=${since} and dt.modified<=${until}`
         : `dt.modified>=${since}`;
-      const query = `(c.product-area==officielepublicaties and ${dateClause})`;
+      const publicatienaamClause = getOepPublicatienamen()
+        .map((name) => `w.publicatienaam=="${name}"`)
+        .join(" or ");
+      const query = `(c.product-area==officielepublicaties and ${dateClause} and (${publicatienaamClause}))`;
       const url =
         `${SRU_BASE}?operation=searchRetrieve&version=2.0` +
         `&query=${encodeURIComponent(query)}` +

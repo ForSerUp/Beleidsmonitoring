@@ -16,6 +16,19 @@ export const NL_BACKFILL_SOURCE_ORDER = [
   "internetconsultatie",
 ] as const;
 
+/**
+ * OEP publication names (SRU index `w.publicatienaam`) in scope. Decentral
+ * bladen (Gemeenteblad, Provinciaal blad, Waterschapsblad, ...) stay out until
+ * approved; Kamerstukken come from the Tweede Kamer source. Override with a
+ * comma-separated OEP_PUBLICATIENAMEN.
+ */
+export function getOepPublicatienamen(): string[] {
+  const raw = process.env.OEP_PUBLICATIENAMEN;
+  return raw
+    ? raw.split(",").map((name) => name.trim()).filter(Boolean)
+    : ["Staatsblad", "Staatscourant", "Tractatenblad"];
+}
+
 /** Master switch for durable archive jobs / checkpoint DB writes. */
 export function isArchivePipelineEnabled(): boolean {
   return envFlag("ARCHIVE_PIPELINE_ENABLED", false);

@@ -185,7 +185,10 @@ export const bwbAdapter: DocumentSourceAdapter = {
       const since = (
         resolveSinceDate("bwb", params) ?? "2026-01-01"
       ).slice(0, 10);
-      const query = `dcterms.modified>=${since}`;
+      const until = params.dateTo?.slice(0, 10);
+      const query = until
+        ? `dcterms.modified>=${since} and dcterms.modified<=${until}`
+        : `dcterms.modified>=${since}`;
       const url =
         `${SRU_BASE}?operation=searchRetrieve&version=2.0&x-connection=BWB` +
         `&query=${encodeURIComponent(query)}` +
