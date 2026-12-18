@@ -1,0 +1,9 @@
+{
+  "name": "beleidsmonitor-verify-harness",
+  "private": true,
+  "type": "module",
+  "description": "Browser harness for the project verify skill. Uses an installed Chrome via puppeteer-core (no browser download).",
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}
