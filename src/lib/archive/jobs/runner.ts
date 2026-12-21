@@ -140,6 +140,22 @@ export async function executeArchiveBackfill(
   message?: string;
   imported: number;
 }> {
+  // Archive runs queue extraction for every fetched document, so they must be
+  // able to store those documents first. Demo mode or a missing service key
+  // used to skip the store silently while queueing and advancing anyway.
+  if (!input.dryRun && isArchivePipelineEnabled() && !canPersistToSupabase()) {
+    return {
+      ok: false,
+      runId: null,
+      counters: {},
+      hasMore: false,
+      nextCursor: null,
+      message:
+        "Archiefpijplijn staat aan, maar documenten kunnen niet worden opgeslagen (demomodus aan of geen SUPABASE_SERVICE_ROLE_KEY). Er is niets opgehaald.",
+      imported: 0,
+    };
+  }
+
   const result = await runBackfillBatch(input, fetchPageForSource);
   let imported = 0;
   const counters = { ...result.counters };
