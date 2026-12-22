@@ -43,3 +43,11 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Verify-skill: run state en bewijs (niet committen)
+/.verify-run/
+/.verify-evidence/
+.claude/skills/verify/scripts/node_modules/
+.claude/skills/archive-outbox/tools/
+.claude/skills/archive-outbox/model/*.out.txt
+.claude/skills/archive-outbox/model/*_TTrace_*

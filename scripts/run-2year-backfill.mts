@@ -103,6 +103,9 @@ async function backfillWindow(
         message: result.message,
       }),
     );
+    if (result.windowTooLarge) {
+      return { batches, hasMore: true, ok: true, lastMessage: result.message, tooLarge: true };
+    }
     if (!result.ok) {
       ok = false;
       lastMessage = result.message;
@@ -110,7 +113,45 @@ async function backfillWindow(
     }
     hasMore = result.hasMore;
   }
-  return { batches, hasMore, ok, lastMessage };
+  return { batches, hasMore, ok, lastMessage, tooLarge: false };
+}
+
+function addDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Backfill one window; when the source has more records in it than it can
+ * page through (KOOP SRU: 10,000), split it in two by date and do each half.
+ * A single day that is still too large cannot be fetched completely: stop.
+ */
+async function backfillRange(
+  sourceId: string,
+  from: string,
+  to: string,
+  pageBudget: number,
+  maxBatches: number,
+): Promise<{ hasMore: boolean; ok: boolean; lastMessage?: string; window: string }> {
+  const result = await backfillWindow(sourceId, from, to, pageBudget, maxBatches);
+  if (!result.tooLarge) return { ...result, window: `${from}..${to}` };
+  if (from === to) {
+    return {
+      hasMore: true,
+      ok: false,
+      lastMessage: `Eén dag (${from}) is al te groot voor de bron: ${result.lastMessage}`,
+      window: `${from}..${to}`,
+    };
+  }
+  const days = Math.round(
+    (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000,
+  );
+  const leftEnd = addDays(from, Math.floor(days / 2));
+  console.log(JSON.stringify({ split: `${from}..${to}`, into: [`${from}..${leftEnd}`, `${addDays(leftEnd, 1)}..${to}`] }));
+  const left = await backfillRange(sourceId, from, leftEnd, pageBudget, maxBatches);
+  if (!left.ok || left.hasMore) return left;
+  return backfillRange(sourceId, addDays(leftEnd, 1), to, pageBudget, maxBatches);
 }
 
 function daysAgoIso(days: number): string {
@@ -162,7 +203,7 @@ async function main() {
       : [...monthWindows(from, to)];
 
     for (const window of windows) {
-      const { hasMore, ok, lastMessage } = await backfillWindow(
+      const { hasMore, ok, lastMessage, window: reached } = await backfillRange(
         id,
         window.from,
         window.to,
@@ -173,7 +214,7 @@ async function main() {
         console.error(
           JSON.stringify({
             stopped: true,
-            window: `${window.from}..${window.to}`,
+            window: reached,
             reason: lastMessage ?? "batch ok:false",
             note: "Stopdrempel: geen volgende maanden tot retry slaagt",
           }),
@@ -182,7 +223,7 @@ async function main() {
       }
       if (hasMore) {
         console.log(
-          `Window ${window.from}..${window.to} incomplete — rerun with same args to continue.`,
+          `Window ${reached} incomplete — rerun with same args to continue.`,
         );
       }
     }

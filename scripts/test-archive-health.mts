@@ -152,13 +152,17 @@ async function main() {
     });
   }
 
-  const claimOk = await rpcExists("bm_claim_outbox_batch", { claim_limit: 1 });
+  // Starting an attempt on a non-existent row changes nothing and only exists
+  // in the current 009 (an earlier draft had bm_enqueue_outbox only).
+  const outboxOk = await rpcExists("bm_start_outbox_attempt", {
+    event_id: "00000000-0000-0000-0000-000000000000",
+  });
   checks.push({
-    name: "rpc:bm_claim_outbox_batch",
-    ok: claimOk,
-    detail: claimOk
-      ? "migration 006 applied"
-      : "MISSING — apply supabase/migrations/006_outbox_claim_and_fts_body.sql",
+    name: "rpc:bm_start_outbox_attempt",
+    ok: outboxOk,
+    detail: outboxOk
+      ? "migration 009 applied"
+      : "MISSING — apply supabase/migrations/009_outbox_integrity.sql",
   });
 
   const fts = await rpcSearch("Brandstoftransitie");

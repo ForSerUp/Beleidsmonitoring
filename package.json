@@ -23,7 +23,10 @@
     "probe:eu-sources": "npx tsx scripts/probe-eu-sources.mts",
     "probe:ep-parliamentary-questions": "npx tsx scripts/probe-ep-parliamentary-questions.mts",
     "eu:depth-sync": "npx tsx scripts/run-eu-depth-sync.mts",
-    "probe:fts-overload": "npx tsx scripts/probe-fts-overload.mts"
+    "probe:fts-overload": "npx tsx scripts/probe-fts-overload.mts",
+    "test:outbox-integrity": "npx tsx scripts/test-outbox-integrity.mts",
+    "test:sru-windows": "npx tsx scripts/test-sru-windows.mts",
+    "test:backfill-windows": "npx tsx scripts/test-backfill-windows.mts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.5.7",
@@ -65,6 +68,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/nodemailer": "^8.0.1",

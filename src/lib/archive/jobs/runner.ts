@@ -30,7 +30,7 @@ import { upsertDocuments } from "@/lib/data/store";
 import { persistDocumentsToSupabase } from "@/lib/supabase/sync-documents";
 import { canPersistToSupabase } from "@/lib/archive/persist-policy";
 import {
-  enqueueOutboxBatch,
+  enqueueExtractText,
   persistDocumentVersionWithIdentifiers,
   updateSyncRun,
 } from "@/lib/archive/persist";
@@ -139,7 +139,24 @@ export async function executeArchiveBackfill(
   nextCursor: string | null;
   message?: string;
   imported: number;
+  windowTooLarge?: { upstreamTotal: number; limit: number };
 }> {
+  // Archive runs queue extraction for every fetched document, so they must be
+  // able to store those documents first. Demo mode or a missing service key
+  // used to skip the store silently while queueing and advancing anyway.
+  if (!input.dryRun && isArchivePipelineEnabled() && !canPersistToSupabase()) {
+    return {
+      ok: false,
+      runId: null,
+      counters: {},
+      hasMore: false,
+      nextCursor: null,
+      message:
+        "Archiefpijplijn staat aan, maar documenten kunnen niet worden opgeslagen (demomodus aan of geen SUPABASE_SERVICE_ROLE_KEY). Er is niets opgehaald.",
+      imported: 0,
+    };
+  }
+
   const result = await runBackfillBatch(input, fetchPageForSource);
   let imported = 0;
   const counters = { ...result.counters };
@@ -207,24 +224,39 @@ export async function executeArchiveBackfill(
     // Enqueue extract AFTER document persist so OEP/BWB resolve via bm_documents
     // does not race (tweede_kamer resolves via OData and is less sensitive).
     if (!input.dryRun && isArchivePipelineEnabled()) {
-      const extractEvents = result.documents
-        .filter((doc) => documentNeedsTextExtract(doc))
-        .map((doc) => ({
-          eventType: "extract_text" as const,
-          payload: {
+      const queued = await enqueueExtractText(
+        result.documents
+          .filter((doc) => documentNeedsTextExtract(doc))
+          .map((doc) => ({
             documentId: doc.id,
             externalId: doc.externalId,
             sourceId: doc.source,
-          },
-        }));
-      const queuedIds = await enqueueOutboxBatch(extractEvents);
-      const assetsQueued = queuedIds.length;
+          })),
+      );
+      if (queued.error) {
+        if (result.runId) {
+          await updateSyncRun(result.runId, { status: "failed", errorMessage: queued.error });
+        }
+        return {
+          ok: false,
+          runId: result.runId,
+          counters,
+          hasMore: result.hasMore,
+          nextCursor: result.nextCursor,
+          message: queued.error,
+          imported,
+        };
+      }
+      const assetsQueued = queued.ids.length;
       counters.assetsQueued = (counters.assetsQueued ?? 0) + assetsQueued;
       if (result.runId && assetsQueued > 0) {
         await updateSyncRun(result.runId, { counters });
       }
     }
   }
+
+  // Documents are stored and queued: only now may the checkpoint move on.
+  await result.commitCheckpoint?.();
 
   return {
     ok: result.ok,
@@ -234,6 +266,7 @@ export async function executeArchiveBackfill(
     nextCursor: result.nextCursor,
     message: result.message,
     imported,
+    windowTooLarge: result.windowTooLarge,
   };
 }
 
@@ -259,6 +292,9 @@ export async function enqueueDailyArchiveWork(): Promise<{
   }>;
   extract?: { processed: number; extracted: number; failed: number; skipped?: number };
 }> {
+  // The daily-sync route stops at 300 s and still runs the product and EU
+  // sync after this; extraction may start new documents until this deadline.
+  const extractDeadline = Date.now() + 150_000;
   const incremental = [];
   for (const sourceId of NL_INCREMENTAL_SOURCES) {
     const result = await executeArchiveBackfill({
@@ -274,7 +310,10 @@ export async function enqueueDailyArchiveWork(): Promise<{
       message: result.message,
     });
   }
-  const extract = await processExtractOutbox({ limit: getCronExtractLimit() });
+  const extract = await processExtractOutbox({
+    limit: getCronExtractLimit(),
+    deadline: extractDeadline,
+  });
   return { incremental, extract };
 }
 

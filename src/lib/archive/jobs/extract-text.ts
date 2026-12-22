@@ -1,6 +1,8 @@
 import {
-  claimOutboxBatch,
+  claimExtractBatch,
   completeOutbox,
+  releaseOutbox,
+  startOutboxAttempt,
   createSyncRun,
   updateSyncRun,
 } from "@/lib/archive/persist";
@@ -107,27 +109,48 @@ function extractFailureReason(doc: Document): string {
 }
 
 /**
+ * Default time budget: stop starting new documents after this long, so a call
+ * on its own ends inside Vercel's 300 s maxDuration. Callers that do other
+ * work in the same request pass their own `deadline`.
+ */
+const EXTRACT_TIME_BUDGET_MS = 240_000;
+
+/**
  * Archive extract path: no interactive 25-cap.
- * Processes outbox extract_text events or an explicit document list.
+ * Processes claimed outbox extract_text events one document at a time: count
+ * an attempt, extract, store the text, then mark the event done. An event is
+ * only done once its text is in bm_documents (or there was nothing to
+ * extract). Events not started within the time budget are handed back.
  */
 export async function processExtractOutbox(options?: {
   limit?: number;
+  /** Epoch ms after which no new document is started. */
+  deadline?: number;
   resolveDocument?: (payload: Record<string, unknown>) => Promise<Document | null>;
 }): Promise<{ processed: number; extracted: number; failed: number; skipped: number }> {
   if (!isArchivePipelineEnabled()) {
     return { processed: 0, extracted: 0, failed: 0, skipped: 0 };
   }
 
-  const batch = await claimOutboxBatch(options?.limit ?? 50);
-  const extractEvents = batch.filter((e) => e.event_type === "extract_text");
+  const deadline = options?.deadline ?? Date.now() + EXTRACT_TIME_BUDGET_MS;
+  if (Date.now() >= deadline) {
+    return { processed: 0, extracted: 0, failed: 0, skipped: 0 };
+  }
+  const extractEvents = await claimExtractBatch(options?.limit ?? 50);
+  let processed = 0;
   let extracted = 0;
   let failed = 0;
   let skipped = 0;
 
   const resolve = options?.resolveDocument ?? defaultResolveDocument;
-  const enrichedBatch: Document[] = [];
 
-  for (const event of extractEvents) {
+  for (const [index, event] of extractEvents.entries()) {
+    if (processed > 0 && Date.now() > deadline) {
+      await releaseOutbox(extractEvents.slice(index).map((e) => e.id));
+      break;
+    }
+    if (!(await startOutboxAttempt(event.id))) continue;
+    processed += 1;
     try {
       const doc = await resolve(event.payload);
       if (!doc) {
@@ -138,16 +161,21 @@ export async function processExtractOutbox(options?: {
       const before = doc;
       const enriched = await enrichDocumentForArchive(doc);
       if (extractSucceeded(enriched, before)) {
-        extracted += 1;
-        enrichedBatch.push(enriched);
-        await completeOutbox(event.id, true);
+        const stored = await persistDocumentsToSupabase([enriched]);
+        if (stored.ok) {
+          extracted += 1;
+          await completeOutbox(event.id, true);
+        } else {
+          failed += 1;
+          await completeOutbox(event.id, false, `opslaan mislukt: ${stored.error ?? "onbekend"}`);
+        }
       } else if (
         isPermanentExtractSkip(enriched.metadata, hasNoExtractableAsset(before))
       ) {
         // Nothing to fetch / permanent failure — mark done so we don't spin forever.
         // Persist failure flags so UI/health can see resourceExtracted=false.
         if (enriched.metadata !== before.metadata) {
-          enrichedBatch.push(enriched);
+          await persistDocumentsToSupabase([enriched]);
         }
         skipped += 1;
         await completeOutbox(event.id, true);
@@ -165,11 +193,7 @@ export async function processExtractOutbox(options?: {
     }
   }
 
-  if (enrichedBatch.length > 0 && createServiceClient()) {
-    await persistDocumentsToSupabase(enrichedBatch);
-  }
-
-  return { processed: extractEvents.length, extracted, failed, skipped };
+  return { processed, extracted, failed, skipped };
 }
 
 /**

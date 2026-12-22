@@ -76,10 +76,19 @@ function extractRecords(xml: string): { total: number; items: BwbItem[] } {
     searchRetrieveResponse?: {
       numberOfRecords?: number | string;
       records?: { record?: unknown };
+      diagnostics?: unknown;
     };
   };
 
   const response = parsed.searchRetrieveResponse;
+  if (response?.diagnostics) {
+    const detail = JSON.stringify(response.diagnostics);
+    // SRU diagnostic 61: first record position out of range = past the end.
+    if (/info:srw\/diagnostic\/1\/61(?!\d)/.test(detail)) return { total: 0, items: [] };
+    // A rejected query also reports 0 records; without this check every
+    // window would silently "complete" empty.
+    throw new Error(`SRU diagnostics: ${detail.slice(0, 300)}`);
+  }
   const total = Number(response?.numberOfRecords ?? 0);
   const records = asArray(response?.records?.record);
 
@@ -185,7 +194,10 @@ export const bwbAdapter: DocumentSourceAdapter = {
       const since = (
         resolveSinceDate("bwb", params) ?? "2026-01-01"
       ).slice(0, 10);
-      const query = `dcterms.modified>=${since}`;
+      const until = params.dateTo?.slice(0, 10);
+      const query = until
+        ? `dcterms.modified>=${since} and dcterms.modified<=${until}`
+        : `dcterms.modified>=${since}`;
       const url =
         `${SRU_BASE}?operation=searchRetrieve&version=2.0&x-connection=BWB` +
         `&query=${encodeURIComponent(query)}` +
