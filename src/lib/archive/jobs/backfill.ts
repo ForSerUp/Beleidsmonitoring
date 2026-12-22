@@ -65,12 +65,24 @@ export type BackfillJobResult = {
   message?: string;
   documents: Document[];
   /**
-   * Put the checkpoint back where this batch started. The batch saves its
-   * checkpoint per page before the caller stores and queues the documents;
-   * when that later step fails, the caller rewinds so a retry fetches these
-   * pages again instead of skipping them.
+   * Save the checkpoint for the pages this batch fetched. The caller runs it
+   * only after it stored and queued `documents`, so a process that dies or a
+   * step that fails before then leaves the checkpoint where it was and a
+   * retry fetches those pages again.
    */
-  rewindCheckpoint?: () => Promise<void>;
+  commitCheckpoint?: () => Promise<void>;
+  /** Set when the window holds more records than the source can page through. */
+  windowTooLarge?: { upstreamTotal: number; limit: number };
+};
+
+/**
+ * KOOP SRU (repository.overheid.nl, zoekservice.overheid.nl) refuses any
+ * record past number 10,000 of a result set (HTTP 504, measured Dec 2026).
+ * A window above this can never be completed and must be split.
+ */
+export const SRU_WINDOW_LIMITS: Record<string, number> = {
+  officiele_bekendmakingen: 10_000,
+  bwb: 10_000,
 };
 
 type PageFetcher = (args: {
@@ -154,19 +166,12 @@ export async function runBackfillBatch(
   }
 
   const checkpoint = await getCheckpoint(input.sourceId, streamKey);
-  const rewindCheckpoint = async () => {
-    if (input.dryRun) return;
-    await upsertCheckpoint({
-      sourceId: input.sourceId,
-      streamKey,
-      cursorValue: checkpoint?.cursor_value ?? null,
-      watermark: checkpoint?.watermark ?? null,
-      windowFrom: checkpoint?.window_from ?? dateFrom ?? null,
-      windowTo: checkpoint?.window_to ?? input.dateTo ?? null,
-      status: "active",
-      metadata: checkpoint?.metadata ?? {},
-    });
+  let pendingCheckpoint: Parameters<typeof upsertCheckpoint>[0] | null = null;
+  const commitCheckpoint = async () => {
+    if (input.dryRun || !pendingCheckpoint) return;
+    await upsertCheckpoint(pendingCheckpoint);
   };
+  const windowLimit = SRU_WINDOW_LIMITS[input.sourceId];
   let cursor = checkpoint?.cursor_value ?? null;
   // SRU adapters use numeric page cursors
   let pageNum = cursor && /^\d+$/.test(cursor) ? Number(cursor) : 1;
@@ -183,6 +188,28 @@ export async function runBackfillBatch(
         dateTo: input.dateTo,
         page: pageNum,
       });
+
+      if (windowLimit && page.upstreamTotal != null && page.upstreamTotal > windowLimit) {
+        if (run) {
+          await updateSyncRun(run.id, {
+            status: "failed",
+            counters,
+            errorClass: "window_too_large",
+            errorMessage: `venster ${dateFrom ?? ""}..${input.dateTo ?? ""} heeft ${page.upstreamTotal} records; de bron levert er hooguit ${windowLimit}`,
+            finishedAt: new Date().toISOString(),
+          });
+        }
+        return {
+          ok: false,
+          runId: run?.id ?? null,
+          counters,
+          hasMore: false,
+          nextCursor: cursor,
+          message: `Venster te groot: ${page.upstreamTotal} records, de bron levert er hooguit ${windowLimit}. Splits het venster.`,
+          documents: [],
+          windowTooLarge: { upstreamTotal: page.upstreamTotal, limit: windowLimit },
+        };
+      }
 
       counters.pages = (counters.pages ?? 0) + 1;
       counters.discovered = (counters.discovered ?? 0) + page.records.length;
@@ -212,22 +239,20 @@ export async function runBackfillBatch(
         pageNum += 1;
       }
 
-      // Commit checkpoint after raw persist for this page
-      if (!input.dryRun) {
-        await upsertCheckpoint({
-          sourceId: input.sourceId,
-          streamKey,
-          cursorValue: nextCursor,
-          watermark: page.watermark,
-          windowFrom: dateFrom ?? null,
-          windowTo: input.dateTo ?? null,
-          status: hasMore ? "active" : "caught_up",
-          metadata: {
-            upstreamTotal: page.upstreamTotal,
-            lastPageSize: page.records.length,
-          },
-        });
-      }
+      // Saved by the caller via commitCheckpoint once documents are stored.
+      pendingCheckpoint = {
+        sourceId: input.sourceId,
+        streamKey,
+        cursorValue: nextCursor,
+        watermark: page.watermark,
+        windowFrom: dateFrom ?? null,
+        windowTo: input.dateTo ?? null,
+        status: hasMore ? "active" : "caught_up",
+        metadata: {
+          upstreamTotal: page.upstreamTotal,
+          lastPageSize: page.records.length,
+        },
+      };
 
       if (page.upstreamTotal != null) {
         counters.discovered = Math.max(
@@ -256,7 +281,7 @@ export async function runBackfillBatch(
       hasMore,
       nextCursor,
       documents: allDocs,
-      rewindCheckpoint,
+      commitCheckpoint,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Backfill mislukt";
@@ -278,7 +303,7 @@ export async function runBackfillBatch(
       nextCursor: cursor,
       message,
       documents: allDocs,
-      rewindCheckpoint,
+      commitCheckpoint,
     };
   }
 }

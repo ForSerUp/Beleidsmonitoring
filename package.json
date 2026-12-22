@@ -25,7 +25,8 @@
     "eu:depth-sync": "npx tsx scripts/run-eu-depth-sync.mts",
     "probe:fts-overload": "npx tsx scripts/probe-fts-overload.mts",
     "test:outbox-integrity": "npx tsx scripts/test-outbox-integrity.mts",
-    "test:sru-windows": "npx tsx scripts/test-sru-windows.mts"
+    "test:sru-windows": "npx tsx scripts/test-sru-windows.mts",
+    "test:backfill-windows": "npx tsx scripts/test-backfill-windows.mts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.5.7",

@@ -139,6 +139,7 @@ export async function executeArchiveBackfill(
   nextCursor: string | null;
   message?: string;
   imported: number;
+  windowTooLarge?: { upstreamTotal: number; limit: number };
 }> {
   // Archive runs queue extraction for every fetched document, so they must be
   // able to store those documents first. Demo mode or a missing service key
@@ -170,7 +171,6 @@ export async function executeArchiveBackfill(
     if (canPersistToSupabase()) {
       const persist = await persistDocumentsToSupabase(result.documents);
       if (!persist.ok) {
-        await result.rewindCheckpoint?.();
         return {
           ok: false,
           runId: result.runId,
@@ -234,7 +234,6 @@ export async function executeArchiveBackfill(
           })),
       );
       if (queued.error) {
-        await result.rewindCheckpoint?.();
         if (result.runId) {
           await updateSyncRun(result.runId, { status: "failed", errorMessage: queued.error });
         }
@@ -256,6 +255,9 @@ export async function executeArchiveBackfill(
     }
   }
 
+  // Documents are stored and queued: only now may the checkpoint move on.
+  await result.commitCheckpoint?.();
+
   return {
     ok: result.ok,
     runId: result.runId,
@@ -264,6 +266,7 @@ export async function executeArchiveBackfill(
     nextCursor: result.nextCursor,
     message: result.message,
     imported,
+    windowTooLarge: result.windowTooLarge,
   };
 }
 
